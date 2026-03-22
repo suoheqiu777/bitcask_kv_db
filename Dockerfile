@@ -19,6 +19,7 @@ WORKDIR /app
 
 COPY --from=builder /rosedb-server .
 
+RUN mkdir -p /data && chown rosedb:rosedb /data
 VOLUME ["/data"]
 ENV ROSEDB_DIR=/data
 
