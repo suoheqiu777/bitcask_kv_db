@@ -1,0 +1,13 @@
+services:
+  rosedb:
+    build: .
+    image: rosedb:latest
+    container_name: rosedb
+    restart: unless-stopped
+    environment:
+      - ROSEDB_DIR=/data
+    volumes:
+      - rosedb_data:/data
+
+volumes:
+  rosedb_data:
