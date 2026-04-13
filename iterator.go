@@ -8,25 +8,24 @@ import (
 	"github.com/rosedblabs/rosedb/v2/index"
 )
 
-// Item represents a key-value pair in the database.
+// Item 表示数据库中的键值对
 type Item struct {
 	Key   []byte
 	Value []byte
 }
 
-// Iterator represents a database-level iterator that
-// provides methods to traverse over the key/value pairs in the database.
-// It wraps the index iterator and adds functionality to
-// retrieve the actual values from the database.
+// Iterator 表示数据库级别的迭代器
+// 提供遍历数据库中键值对的方法
+// 它包装了索引迭代器，并添加了从数据库检索实际值的功能
 type Iterator struct {
-	indexIter index.IndexIterator // index iterator for traversing keys
-	db        *DB                 // database instance for retrieving values
-	options   IteratorOptions     // user-defined configuration options
-	lastError error               // stores the last error encountered during iteration
+	indexIter index.IndexIterator // 用于遍历键的索引迭代器
+	db        *DB                 // 用于检索值的数据库实例
+	options   IteratorOptions     // 用户定义的配置选项
+	lastError error               // 存储迭代期间遇到的最后一个错误
 }
 
-// NewIterator initializes and returns a new database iterator with the specified options.
-// The iterator is automatically positioned at the first valid entry.
+// NewIterator 使用指定的选项初始化并返回一个新的数据库迭代器
+// 迭代器将自动定位到第一个有效条目
 func (db *DB) NewIterator(opts IteratorOptions) *Iterator {
 	indexIter := db.index.Iterator(opts.Reverse)
 	iterator := &Iterator{
@@ -38,8 +37,8 @@ func (db *DB) NewIterator(opts IteratorOptions) *Iterator {
 	return iterator
 }
 
-// Rewind repositions the iterator to its initial state based on the iteration order.
-// After repositioning, it automatically skips any invalid or expired entries.
+// Rewind 根据迭代顺序将迭代器定位到其初始状态
+// 定位后自动跳过任何无效或过期的条目
 func (it *Iterator) Rewind() {
 	if it.db == nil || it.indexIter == nil {
 		return
@@ -47,8 +46,8 @@ func (it *Iterator) Rewind() {
 	it.indexIter.Rewind()
 }
 
-// Seek positions the iterator at a specific key in the database.
-// After seeking, it automatically skips any invalid or expired entries.
+// Seek 将迭代器定位到数据库中的特定键
+// 定位后自动跳过任何无效或过期的条目
 func (it *Iterator) Seek(key []byte) {
 	if it.db == nil || it.indexIter == nil {
 		return
@@ -56,7 +55,7 @@ func (it *Iterator) Seek(key []byte) {
 	it.indexIter.Seek(key)
 }
 
-// Next advances the iterator to the next valid entry in the database.
+// Next 将迭代器推进到数据库中的下一个有效条目
 func (it *Iterator) Next() {
 	if it.db == nil || it.indexIter == nil {
 		return
@@ -65,7 +64,7 @@ func (it *Iterator) Next() {
 	_ = it.skipToNext()
 }
 
-// Valid checks if the iterator is currently positioned at a valid entry.
+// Valid 检查迭代器当前是否定位在有效条目上
 func (it *Iterator) Valid() bool {
 	if it.db == nil || it.indexIter == nil {
 		return false
@@ -73,7 +72,7 @@ func (it *Iterator) Valid() bool {
 	return it.indexIter.Valid()
 }
 
-// Item retrieves the current key-value pair as an Item.
+// Item 以 Item 的形式检索当前键值对
 func (it *Iterator) Item() *Item {
 	if it.db == nil || it.indexIter == nil || !it.Valid() {
 		return nil
@@ -89,7 +88,7 @@ func (it *Iterator) Item() *Item {
 	}
 }
 
-// Close releases all resources associated with the iterator.
+// Close 释放与迭代器关联的所有资源
 func (it *Iterator) Close() {
 	if it.db == nil || it.indexIter == nil {
 		return
@@ -100,22 +99,22 @@ func (it *Iterator) Close() {
 	it.db = nil
 }
 
-// Err returns the last error encountered during iteration.
+// Err 返回迭代期间遇到的最后一个错误
 func (it *Iterator) Err() error {
 	return it.lastError
 }
 
-// skipToNext advances the iterator to the next valid entry that satisfies all conditions:
-// - Matches the prefix filter if one is specified
-// - Has not expired
-// - Has not been marked for deletion
-// Returns the LogRecord of the valid entry or an error if no valid entry is found.
+// skipToNext 将迭代器推进到满足所有条件的下一个有效条目：
+// - 如果指定了前缀，则匹配前缀过滤器
+// - 未过期
+// - 未标记为删除
+// 返回有效条目的 LogRecord 或在找不到有效条目时返回错误
 func (it *Iterator) skipToNext() *LogRecord {
 	prefixLen := len(it.options.Prefix)
 
 	for it.indexIter.Valid() {
 		key := it.indexIter.Key()
-		// Check prefix condition if prefix is specified
+		// 如果指定了前缀，检查前缀条件
 		if prefixLen > 0 {
 			if prefixLen > len(key) || !bytes.Equal(it.options.Prefix, key[:prefixLen]) {
 				it.indexIter.Next()
@@ -129,7 +128,7 @@ func (it *Iterator) skipToNext() *LogRecord {
 			continue
 		}
 
-		// read the record from data file
+		// 从数据文件读取记录
 		chunk, err := it.db.dataFiles.Read(position)
 		if err != nil {
 			it.lastError = err
@@ -142,7 +141,7 @@ func (it *Iterator) skipToNext() *LogRecord {
 			continue
 		}
 
-		// Skip if record is deleted or expired
+		// 如果记录已删除或过期则跳过
 		record := decodeLogRecord(chunk)
 		now := time.Now().UnixNano()
 		if record.Type == LogRecordDeleted || record.IsExpired(now) {

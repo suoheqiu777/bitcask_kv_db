@@ -1,9 +1,8 @@
 package rosedb
 
 import (
+	"bytes"
 	"context"
-	"errors"
-	"fmt"
 	"io"
 	"os"
 	"path/filepath"
@@ -15,7 +14,6 @@ import (
 	"github.com/gofrs/flock"
 	"github.com/robfig/cron/v3"
 	"github.com/rosedblabs/rosedb/v2/index"
-	"github.com/rosedblabs/rosedb/v2/utils"
 	"github.com/rosedblabs/wal"
 )
 
@@ -26,67 +24,76 @@ const (
 	mergeFinNameSuffix = ".MERGEFIN"
 )
 
-// DB represents a ROSEDB database instance.
-// It is built on the bitcask model, which is a log-structured storage.
-// It uses WAL to write data, and uses an in-memory index to store the key
-// and the position of the data in the WAL,
-// the index will be rebuilt when the database is opened.
+// DB 代表一个 ROSEDB 数据库实例
+// 它基于 bitcask 模型构建，是一种日志结构化存储
+// 使用 WAL（Write-Ahead Log）写入数据，并使用内存索引存储键和数据在 WAL 中的位置
+// 在数据库打开时会重建索引
 //
-// The main advantage of ROSEDB is that it is very fast to write, read, and delete data.
-// Because it only needs one disk IO to complete a single operation.
+// ROSEDB 的主要优势是写入、读取和删除数据非常快
+// 因为它只需要一次磁盘 I/O 即可完成单个操作
 //
-// But since we should store all keys and their positions(index) in memory,
-// our total data size is limited by the memory size.
+// 但由于我们需要将所有键及其位置（索引）存储在内存中
+// 总数据大小受内存大小限制
 //
-// So if your memory can almost hold all the keys, ROSEDB is the perfect storage engine for you.
+// 如果内存几乎可以容纳所有键，那么 ROSEDB 是完美的存储引擎
 type DB struct {
-	dataFiles        *wal.WAL // data files are a sets of segment files in WAL.
-	hintFile         *wal.WAL // hint file is used to store the key and the position for fast startup.
+	dataFiles        *wal.WAL // 数据文件是 WAL 中的一组 segment 文件
+	hintFile         *wal.WAL // hint 文件用于存储键和位置，以实现快速启动
 	index            index.Indexer
 	options          Options
 	fileLock         *flock.Flock
 	mu               sync.RWMutex
 	closed           bool
-	mergeRunning     uint32 // indicate if the database is merging
+	mergeRunning     uint32 // 表示数据库是否正在合并
 	batchPool        sync.Pool
 	recordPool       sync.Pool
 	encodeHeader     []byte
-	watchCh          chan *Event // user consume channel for watch events
+	watchCh          chan *Event // 用户消费事件的通道
 	watcher          *Watcher
-	expiredCursorKey []byte     // the location to which DeleteExpiredKeys executes.
-	cronScheduler    *cron.Cron // cron scheduler for auto merge task
+	expiredCursorKey []byte     // DeleteExpiredKeys 执行的位置
+	cronScheduler    *cron.Cron // 自动合并任务的 cron 调度器
 }
 
-// Stat represents the statistics of the database.
+// Stat 代表数据库的统计信息
 type Stat struct {
-	// Total number of keys
+	// 键的总数
 	KeysNum int
-	// Total disk size of database directory
+	// 数据库目录的总磁盘大小
 	DiskSize int64
 }
 
-// Open a database with the specified options.
-// If the database directory does not exist, it will be created automatically.
+// 检查选项是否有效
+func checkOptions(options Options) error {
+	if options.DirPath == "" {
+		return ErrDirPathIsEmpty
+	}
+	if options.SegmentSize <= 0 {
+		return ErrSegmentSizeTooSmall
+	}
+	return nil
+}
+
+// Open 使用指定的选项打开数据库
+// 如果数据库目录不存在，将自动创建
 //
-// Multiple processes can not use the same database directory at the same time,
-// otherwise it will return ErrDatabaseIsUsing.
+// 多个进程不能同时使用同一个数据库目录，否则将返回 ErrDatabaseIsUsing
 //
-// It will open the wal files in the database directory and load the index from them.
-// Return the DB instance, or an error if any.
+// 它将打开数据库目录中的 wal 文件并从其中加载索引
+// 返回 DB 实例，如果有错误则返回错误
 func Open(options Options) (*DB, error) {
-	// check options
+	// 检查选项
 	if err := checkOptions(options); err != nil {
 		return nil, err
 	}
 
-	// create data directory if not exist
+	// 如果不存在则创建数据目录
 	if _, err := os.Stat(options.DirPath); err != nil {
 		if err := os.MkdirAll(options.DirPath, os.ModePerm); err != nil {
 			return nil, err
 		}
 	}
 
-	// create file lock, prevent multiple processes from using the same database directory
+	// 创建文件锁，防止多个进程使用同一个数据库目录
 	fileLock := flock.New(filepath.Join(options.DirPath, fileLockName))
 	hold, err := fileLock.TryLock()
 	if err != nil {
@@ -96,12 +103,12 @@ func Open(options Options) (*DB, error) {
 		return nil, ErrDatabaseIsUsing
 	}
 
-	// load merge files if exists
+	// 如果存在则加载合并文件
 	if err = loadMergeFiles(options.DirPath); err != nil {
 		return nil, err
 	}
 
-	// init DB instance
+	// 初始化 DB 实例
 	db := &DB{
 		index:        index.NewIndexer(),
 		options:      options,
@@ -111,25 +118,25 @@ func Open(options Options) (*DB, error) {
 		encodeHeader: make([]byte, maxLogRecordHeaderSize),
 	}
 
-	// open data files
+	// 打开数据文件
 	if db.dataFiles, err = db.openWalFiles(); err != nil {
 		return nil, err
 	}
 
-	// load index
+	// 加载索引
 	if err = db.loadIndex(); err != nil {
 		return nil, err
 	}
 
-	// enable watch
+	// 启用 watch 功能
 	if options.WatchQueueSize > 0 {
 		db.watchCh = make(chan *Event, 100)
 		db.watcher = NewWatcher(options.WatchQueueSize)
-		// run a goroutine to synchronize event information
+		// 运行一个 goroutine 同步事件信息
 		go db.watcher.sendEvent(db.watchCh)
 	}
 
-	// enable auto merge task
+	// 启用自动合并任务
 	if len(options.AutoMergeCronExpr) > 0 {
 		db.cronScheduler = cron.New(
 			cron.WithParser(
@@ -138,9 +145,9 @@ func Open(options Options) (*DB, error) {
 			),
 		)
 		_, err = db.cronScheduler.AddFunc(options.AutoMergeCronExpr, func() {
-			// maybe we should deal with different errors with different logic,
-			// but a background task can't omit its error.
-			// after auto merge, we should close and reopen the db.
+			// 我们可能需要对不同错误进行不同处理，
+			// 但后台任务不能忽略其错误。
+			// 合并完成后，我们应该关闭并重新打开数据库。
 			_ = db.Merge(true)
 		})
 		if err != nil {
@@ -152,8 +159,9 @@ func Open(options Options) (*DB, error) {
 	return db, nil
 }
 
+// openWalFiles 从 WAL 打开数据文件
 func (db *DB) openWalFiles() (*wal.WAL, error) {
-	// open data files from WAL
+	// 从 WAL 打开数据文件
 	walFiles, err := wal.Open(wal.Options{
 		DirPath:        db.options.DirPath,
 		SegmentSize:    db.options.SegmentSize,
@@ -167,21 +175,22 @@ func (db *DB) openWalFiles() (*wal.WAL, error) {
 	return walFiles, nil
 }
 
+// loadIndex 从 hint 文件和 WAL 加载索引
 func (db *DB) loadIndex() error {
-	// load index from hint file
+	// 从 hint 文件加载索引
 	if err := db.loadIndexFromHintFile(); err != nil {
 		return err
 	}
-	// load index from data files
+	// 从数据文件加载索引
 	if err := db.loadIndexFromWAL(); err != nil {
 		return err
 	}
 	return nil
 }
 
-// Close the database, close all data files and release file lock.
-// Set the closed flag to true.
-// The DB instance cannot be used after closing.
+// Close 关闭数据库，关闭所有数据文件并释放文件锁
+// 设置 closed 标志为 true
+// 关闭后 DB 实例不能再使用
 func (db *DB) Close() error {
 	db.mu.Lock()
 	defer db.mu.Unlock()
@@ -190,17 +199,17 @@ func (db *DB) Close() error {
 		return err
 	}
 
-	// release file lock
+	// 释放文件锁
 	if err := db.fileLock.Unlock(); err != nil {
 		return err
 	}
 
-	// close watch channel
+	// 关闭 watch 通道
 	if db.options.WatchQueueSize > 0 {
 		close(db.watchCh)
 	}
 
-	// close auto merge cron scheduler
+	// 关闭自动合并 cron 调度器
 	if db.cronScheduler != nil {
 		db.cronScheduler.Stop()
 	}
@@ -209,13 +218,13 @@ func (db *DB) Close() error {
 	return nil
 }
 
-// closeFiles close all data files and hint file
+// closeFiles 关闭所有数据文件和 hint 文件
 func (db *DB) closeFiles() error {
-	// close wal
+	// 关闭 wal
 	if err := db.dataFiles.Close(); err != nil {
 		return err
 	}
-	// close hint file if exists
+	// 关闭 hint 文件
 	if db.hintFile != nil {
 		if err := db.hintFile.Close(); err != nil {
 			return err
@@ -224,42 +233,45 @@ func (db *DB) closeFiles() error {
 	return nil
 }
 
-// Sync all data files to the underlying storage.
+// Sync 将所有数据同步到磁盘
+// 这会调用底层 WAL 的 Sync 方法，确保所有写入的数据都持久化到磁盘
 func (db *DB) Sync() error {
-	db.mu.Lock()
-	defer db.mu.Unlock()
+	db.mu.RLock()
+	defer db.mu.RUnlock()
+
+	if db.closed {
+		return ErrDBClosed
+	}
 
 	return db.dataFiles.Sync()
 }
 
-// Stat returns the statistics of the database.
-func (db *DB) Stat() *Stat {
-	db.mu.Lock()
-	defer db.mu.Unlock()
-
-	diskSize, err := utils.DirSize(db.options.DirPath)
-	if err != nil {
-		panic(fmt.Sprintf("rosedb: get database directory size error: %v", err))
+// Persist 移除键的 TTL
+func (db *DB) Persist(key []byte) error {
+	batch := db.batchPool.Get().(*Batch)
+	defer func() {
+		batch.reset()
+		db.batchPool.Put(batch)
+	}()
+	batch.init(false, false, db)
+	if err := batch.Persist(key); err != nil {
+		_ = batch.Rollback()
+		return err
 	}
-
-	return &Stat{
-		KeysNum:  db.index.Size(),
-		DiskSize: diskSize,
-	}
+	return batch.Commit()
 }
 
-// Put a key-value pair into the database.
-// Actually, it will open a new batch and commit it.
-// You can think the batch has only one Put operation.
+// Put 将键值对写入数据库
+// 实际上，它会打开一个新的批处理并提交它
+// 可以认为批处理只包含一个 Put 操作
 func (db *DB) Put(key, value []byte) error {
 	batch := db.batchPool.Get().(*Batch)
 	defer func() {
 		batch.reset()
 		db.batchPool.Put(batch)
 	}()
-	// This is a single put operation, we can set Sync to false.
-	// Because the data will be written to the WAL,
-	// and the WAL file will be synced to disk according to the DB options.
+	// 这是一个单次 put 操作，我们可以将 Sync 设置为 false
+	// 因为数据将被写入 WAL，并且 WAL 文件将根据 DB 选项同步到磁盘
 	batch.init(false, false, db)
 	if err := batch.Put(key, value); err != nil {
 		_ = batch.Rollback()
@@ -268,18 +280,17 @@ func (db *DB) Put(key, value []byte) error {
 	return batch.Commit()
 }
 
-// PutWithTTL a key-value pair into the database, with a ttl.
-// Actually, it will open a new batch and commit it.
-// You can think the batch has only one PutWithTTL operation.
+// PutWithTTL 将键值对（带 TTL）写入数据库
+// 实际上，它会打开一个新的批处理并提交它
+// 可以认为批处理只包含一个 PutWithTTL 操作
 func (db *DB) PutWithTTL(key, value []byte, ttl time.Duration) error {
 	batch := db.batchPool.Get().(*Batch)
 	defer func() {
 		batch.reset()
 		db.batchPool.Put(batch)
 	}()
-	// This is a single put operation, we can set Sync to false.
-	// Because the data will be written to the WAL,
-	// and the WAL file will be synced to disk according to the DB options.
+	// 这是一个单次 put 操作，我们可以将 Sync 设置为 false
+	// 因为数据将被写入 WAL，并且 WAL 文件将根据 DB 选项同步到磁盘
 	batch.init(false, false, db)
 	if err := batch.PutWithTTL(key, value, ttl); err != nil {
 		_ = batch.Rollback()
@@ -288,9 +299,9 @@ func (db *DB) PutWithTTL(key, value []byte, ttl time.Duration) error {
 	return batch.Commit()
 }
 
-// Get the value of the specified key from the database.
-// Actually, it will open a new batch and commit it.
-// You can think the batch has only one Get operation.
+// Get 从数据库获取指定键的值
+// 实际上，它会打开一个新的批处理并提交它
+// 可以认为批处理只包含一个 Get 操作
 func (db *DB) Get(key []byte) ([]byte, error) {
 	batch := db.batchPool.Get().(*Batch)
 	batch.init(true, false, db)
@@ -302,18 +313,15 @@ func (db *DB) Get(key []byte) ([]byte, error) {
 	return batch.Get(key)
 }
 
-// Delete the specified key from the database.
-// Actually, it will open a new batch and commit it.
-// You can think the batch has only one Delete operation.
+// Delete 从数据库删除指定键
+// 实际上，它会打开一个新的批处理并提交它
+// 您可以认为批处理只包含一个 Delete 操作
 func (db *DB) Delete(key []byte) error {
 	batch := db.batchPool.Get().(*Batch)
 	defer func() {
 		batch.reset()
 		db.batchPool.Put(batch)
 	}()
-	// This is a single delete operation, we can set Sync to false.
-	// Because the data will be written to the WAL,
-	// and the WAL file will be synced to disk according to the DB options.
 	batch.init(false, false, db)
 	if err := batch.Delete(key); err != nil {
 		_ = batch.Rollback()
@@ -322,9 +330,9 @@ func (db *DB) Delete(key []byte) error {
 	return batch.Commit()
 }
 
-// Exist checks if the specified key exists in the database.
-// Actually, it will open a new batch and commit it.
-// You can think the batch has only one Exist operation.
+// Exist 检查指定键是否存在于数据库中
+// 实际上，它会打开一个新的批处理并提交它
+// 可以认为批处理只包含一个 Exist 操作
 func (db *DB) Exist(key []byte) (bool, error) {
 	batch := db.batchPool.Get().(*Batch)
 	batch.init(true, false, db)
@@ -336,57 +344,16 @@ func (db *DB) Exist(key []byte) (bool, error) {
 	return batch.Exist(key)
 }
 
-// Expire sets the ttl of the key.
-func (db *DB) Expire(key []byte, ttl time.Duration) error {
+// Batch 返回具有指定选项的新批处理
+// 批处理可用于原子地执行多个操作
+func (db *DB) Batch(options BatchOptions) *Batch {
 	batch := db.batchPool.Get().(*Batch)
-	defer func() {
-		batch.reset()
-		db.batchPool.Put(batch)
-	}()
-	// This is a single expire operation, we can set Sync to false.
-	// Because the data will be written to the WAL,
-	// and the WAL file will be synced to disk according to the DB options.
-	batch.init(false, false, db)
-	if err := batch.Expire(key, ttl); err != nil {
-		_ = batch.Rollback()
-		return err
-	}
-	return batch.Commit()
+	batch.init(options.ReadOnly, options.Sync, db)
+	return batch
 }
 
-// TTL get the ttl of the key.
-func (db *DB) TTL(key []byte) (time.Duration, error) {
-	batch := db.batchPool.Get().(*Batch)
-	batch.init(true, false, db)
-	defer func() {
-		_ = batch.Commit()
-		batch.reset()
-		db.batchPool.Put(batch)
-	}()
-	return batch.TTL(key)
-}
-
-// Persist removes the ttl of the key.
-// If the key does not exist or expired, it will return ErrKeyNotFound.
-func (db *DB) Persist(key []byte) error {
-	batch := db.batchPool.Get().(*Batch)
-	defer func() {
-		batch.reset()
-		db.batchPool.Put(batch)
-	}()
-	// This is a single persist operation, we can set Sync to false.
-	// Because the data will be written to the WAL,
-	// and the WAL file will be synced to disk according to the DB options.
-	batch.init(false, false, db)
-	if err := batch.Persist(key); err != nil {
-		_ = batch.Rollback()
-		return err
-	}
-	return batch.Commit()
-}
-
-// GetMulti returns values for multiple keys in a single read-only batch.
-// Missing or expired keys are omitted from the result map.
+// GetMulti 在单个只读批处理中返回多个键的值
+// 缺失或过期的键将从结果映射中省略
 func (db *DB) GetMulti(keys [][]byte) (map[string][]byte, error) {
 	batch := db.batchPool.Get().(*Batch)
 	batch.init(true, false, db)
@@ -409,7 +376,7 @@ func (db *DB) GetMulti(keys [][]byte) (map[string][]byte, error) {
 	return result, nil
 }
 
-// PutMulti writes multiple key-value pairs atomically in a single batch.
+// PutMulti 在单个批处理中原子地写入多个键值对
 func (db *DB) PutMulti(kvs map[string][]byte) error {
 	batch := db.batchPool.Get().(*Batch)
 	defer func() {
@@ -426,6 +393,9 @@ func (db *DB) PutMulti(kvs map[string][]byte) error {
 	return batch.Commit()
 }
 
+// Watch 返回可用于接收数据库事件的通道
+// 当数据库关闭时，通道将被关闭
+// 如果禁用 watch，将返回 ErrWatchDisabled
 func (db *DB) Watch() (<-chan *Event, error) {
 	if db.options.WatchQueueSize <= 0 {
 		return nil, ErrWatchDisabled
@@ -433,7 +403,7 @@ func (db *DB) Watch() (<-chan *Event, error) {
 	return db.watchCh, nil
 }
 
-// Ascend calls handleFn for each key/value pair in the db in ascending order.
+// Ascend 以升序对数据库中的每个键/值对调用 handleFn
 func (db *DB) Ascend(handleFn func(k, v []byte) (bool, error)) {
 	db.mu.RLock()
 	defer db.mu.RUnlock()
@@ -443,14 +413,19 @@ func (db *DB) Ascend(handleFn func(k, v []byte) (bool, error)) {
 		if err != nil {
 			return false, err
 		}
-		if value := db.checkValue(chunk); value != nil {
-			return handleFn(key, value)
+		record := decodeLogRecord(chunk)
+		if record.Type == LogRecordDeleted || record.IsExpired(time.Now().UnixNano()) {
+			return true, nil
+		}
+		cont, err := handleFn(record.Key, record.Value)
+		if err != nil || !cont {
+			return false, err
 		}
 		return true, nil
 	})
 }
 
-// AscendRange calls handleFn for each key/value pair in the db within the range [startKey, endKey] in ascending order.
+// AscendRange 以升序对数据库中 [startKey, endKey] 范围内的每个键/值对调用 handleFn
 func (db *DB) AscendRange(startKey, endKey []byte, handleFn func(k, v []byte) (bool, error)) {
 	db.mu.RLock()
 	defer db.mu.RUnlock()
@@ -458,16 +433,21 @@ func (db *DB) AscendRange(startKey, endKey []byte, handleFn func(k, v []byte) (b
 	db.index.AscendRange(startKey, endKey, func(key []byte, pos *wal.ChunkPosition) (bool, error) {
 		chunk, err := db.dataFiles.Read(pos)
 		if err != nil {
-			return false, nil
+			return false, err
 		}
-		if value := db.checkValue(chunk); value != nil {
-			return handleFn(key, value)
+		record := decodeLogRecord(chunk)
+		if record.Type == LogRecordDeleted || record.IsExpired(time.Now().UnixNano()) {
+			return true, nil
+		}
+		cont, err := handleFn(record.Key, record.Value)
+		if err != nil || !cont {
+			return false, err
 		}
 		return true, nil
 	})
 }
 
-// AscendGreaterOrEqual calls handleFn for each key/value pair in the db with keys greater than or equal to the given key.
+// AscendGreaterOrEqual 以升序对数据库中的每个键/值对调用 handleFn，从 key >= 给定键开始
 func (db *DB) AscendGreaterOrEqual(key []byte, handleFn func(k, v []byte) (bool, error)) {
 	db.mu.RLock()
 	defer db.mu.RUnlock()
@@ -475,86 +455,21 @@ func (db *DB) AscendGreaterOrEqual(key []byte, handleFn func(k, v []byte) (bool,
 	db.index.AscendGreaterOrEqual(key, func(key []byte, pos *wal.ChunkPosition) (bool, error) {
 		chunk, err := db.dataFiles.Read(pos)
 		if err != nil {
-			return false, nil
+			return false, err
 		}
-		if value := db.checkValue(chunk); value != nil {
-			return handleFn(key, value)
+		record := decodeLogRecord(chunk)
+		if record.Type == LogRecordDeleted || record.IsExpired(time.Now().UnixNano()) {
+			return true, nil
+		}
+		cont, err := handleFn(record.Key, record.Value)
+		if err != nil || !cont {
+			return false, err
 		}
 		return true, nil
 	})
 }
 
-// AscendKeys calls handleFn for each key in the db in ascending order.
-// Since our expiry time is stored in the value, if you want to filter expired keys,
-// you need to set parameter filterExpired to true. But the performance will be affected.
-// Because we need to read the value of each key to determine if it is expired.
-func (db *DB) AscendKeys(pattern []byte, filterExpired bool, handleFn func(k []byte) (bool, error)) error {
-	db.mu.RLock()
-	defer db.mu.RUnlock()
-
-	var reg *regexp.Regexp
-	if len(pattern) > 0 {
-		var err error
-		reg, err = regexp.Compile(string(pattern))
-		if err != nil {
-			return err
-		}
-	}
-
-	db.index.Ascend(func(key []byte, pos *wal.ChunkPosition) (bool, error) {
-		if reg != nil && !reg.Match(key) {
-			return true, nil
-		}
-		if filterExpired {
-			chunk, err := db.dataFiles.Read(pos)
-			if err != nil {
-				return false, err
-			}
-			if value := db.checkValue(chunk); value == nil {
-				return true, nil
-			}
-		}
-		return handleFn(key)
-	})
-	return nil
-}
-
-// AscendKeysRange calls handleFn for keys within a range in the db in ascending order.
-// Since our expiry time is stored in the value, if you want to filter expired keys,
-// you need to set parameter filterExpired to true. But the performance will be affected.
-// Because we need to read the value of each key to determine if it is expired.
-func (db *DB) AscendKeysRange(startKey, endKey, pattern []byte, filterExpired bool, handleFn func(k []byte) (bool, error)) error {
-	db.mu.RLock()
-	defer db.mu.RUnlock()
-
-	var reg *regexp.Regexp
-	if len(pattern) > 0 {
-		var err error
-		reg, err = regexp.Compile(string(pattern))
-		if err != nil {
-			return err
-		}
-	}
-
-	db.index.AscendRange(startKey, endKey, func(key []byte, pos *wal.ChunkPosition) (bool, error) {
-		if reg != nil && !reg.Match(key) {
-			return true, nil
-		}
-		if filterExpired {
-			chunk, err := db.dataFiles.Read(pos)
-			if err != nil {
-				return false, err
-			}
-			if value := db.checkValue(chunk); value == nil {
-				return true, nil
-			}
-		}
-		return handleFn(key)
-	})
-	return nil
-}
-
-// Descend calls handleFn for each key/value pair in the db in descending order.
+// Descend 以降序对数据库中的每个键/值对调用 handleFn
 func (db *DB) Descend(handleFn func(k, v []byte) (bool, error)) {
 	db.mu.RLock()
 	defer db.mu.RUnlock()
@@ -562,16 +477,21 @@ func (db *DB) Descend(handleFn func(k, v []byte) (bool, error)) {
 	db.index.Descend(func(key []byte, pos *wal.ChunkPosition) (bool, error) {
 		chunk, err := db.dataFiles.Read(pos)
 		if err != nil {
-			return false, nil
+			return false, err
 		}
-		if value := db.checkValue(chunk); value != nil {
-			return handleFn(key, value)
+		record := decodeLogRecord(chunk)
+		if record.Type == LogRecordDeleted || record.IsExpired(time.Now().UnixNano()) {
+			return true, nil
+		}
+		cont, err := handleFn(record.Key, record.Value)
+		if err != nil || !cont {
+			return false, err
 		}
 		return true, nil
 	})
 }
 
-// DescendRange calls handleFn for each key/value pair in the db within the range [startKey, endKey] in descending order.
+// DescendRange 以降序对数据库中 [startKey, endKey] 范围内的每个键/值对调用 handleFn
 func (db *DB) DescendRange(startKey, endKey []byte, handleFn func(k, v []byte) (bool, error)) {
 	db.mu.RLock()
 	defer db.mu.RUnlock()
@@ -579,16 +499,21 @@ func (db *DB) DescendRange(startKey, endKey []byte, handleFn func(k, v []byte) (
 	db.index.DescendRange(startKey, endKey, func(key []byte, pos *wal.ChunkPosition) (bool, error) {
 		chunk, err := db.dataFiles.Read(pos)
 		if err != nil {
-			return false, nil
+			return false, err
 		}
-		if value := db.checkValue(chunk); value != nil {
-			return handleFn(key, value)
+		record := decodeLogRecord(chunk)
+		if record.Type == LogRecordDeleted || record.IsExpired(time.Now().UnixNano()) {
+			return true, nil
+		}
+		cont, err := handleFn(record.Key, record.Value)
+		if err != nil || !cont {
+			return false, err
 		}
 		return true, nil
 	})
 }
 
-// DescendLessOrEqual calls handleFn for each key/value pair in the db with keys less than or equal to the given key.
+// DescendLessOrEqual 以降序对数据库中的每个键/值对调用 handleFn，从 key <= 给定键开始
 func (db *DB) DescendLessOrEqual(key []byte, handleFn func(k, v []byte) (bool, error)) {
 	db.mu.RLock()
 	defer db.mu.RUnlock()
@@ -596,115 +521,282 @@ func (db *DB) DescendLessOrEqual(key []byte, handleFn func(k, v []byte) (bool, e
 	db.index.DescendLessOrEqual(key, func(key []byte, pos *wal.ChunkPosition) (bool, error) {
 		chunk, err := db.dataFiles.Read(pos)
 		if err != nil {
-			return false, nil
+			return false, err
 		}
-		if value := db.checkValue(chunk); value != nil {
-			return handleFn(key, value)
+		record := decodeLogRecord(chunk)
+		if record.Type == LogRecordDeleted || record.IsExpired(time.Now().UnixNano()) {
+			return true, nil
+		}
+		cont, err := handleFn(record.Key, record.Value)
+		if err != nil || !cont {
+			return false, err
 		}
 		return true, nil
 	})
 }
 
-// DescendKeys calls handleFn for each key in the db in descending order.
-// Since our expiry time is stored in the value, if you want to filter expired keys,
-// you need to set parameter filterExpired to true. But the performance will be affected.
-// Because we need to read the value of each key to determine if it is expired.
-func (db *DB) DescendKeys(pattern []byte, filterExpired bool, handleFn func(k []byte) (bool, error)) error {
+// AscendKeys 以升序对数据库中的每个键调用 handleFn
+// filterExpired 参数控制是否过滤过期键（true 表示过滤过期键）
+func (db *DB) AscendKeys(prefix []byte, filterExpired bool, handleFn func(k []byte) (bool, error)) {
 	db.mu.RLock()
 	defer db.mu.RUnlock()
 
-	var reg *regexp.Regexp
-	if len(pattern) > 0 {
-		var err error
-		reg, err = regexp.Compile(string(pattern))
-		if err != nil {
-			return err
-		}
-	}
-
-	db.index.Descend(func(key []byte, pos *wal.ChunkPosition) (bool, error) {
-		if reg != nil && !reg.Match(key) {
+	now := time.Now().UnixNano()
+	db.index.Ascend(func(key []byte, pos *wal.ChunkPosition) (bool, error) {
+		if len(prefix) > 0 && !bytes.HasPrefix(key, prefix) {
 			return true, nil
 		}
+		// 如果需要过滤过期键，检查键是否过期
 		if filterExpired {
 			chunk, err := db.dataFiles.Read(pos)
 			if err != nil {
 				return false, err
 			}
-			if value := db.checkValue(chunk); value == nil {
+			record := decodeLogRecord(chunk)
+			if record.Type == LogRecordDeleted || record.IsExpired(now) {
 				return true, nil
 			}
 		}
-		return handleFn(key)
+		cont, err := handleFn(key)
+		if err != nil || !cont {
+			return false, err
+		}
+		return true, nil
+	})
+}
+
+// AscendKeysRange 以升序对数据库中指定范围内的每个键调用 handleFn
+// 如果提供了 pattern，则只处理匹配正则表达式的键
+// reverse 参数控制是否过滤过期键（true 表示过滤过期键）
+func (db *DB) AscendKeysRange(startKey, endKey, pattern []byte, filterExpired bool, handleFn func(k []byte) (bool, error)) error {
+	db.mu.RLock()
+	defer db.mu.RUnlock()
+
+	var matcher func([]byte) bool
+	if len(pattern) > 0 {
+		re, err := regexp.Compile(string(pattern))
+		if err != nil {
+			return err
+		}
+		matcher = func(key []byte) bool {
+			return re.Match(key)
+		}
+	}
+
+	now := time.Now().UnixNano()
+	db.index.AscendRange(startKey, endKey, func(key []byte, pos *wal.ChunkPosition) (bool, error) {
+		if matcher != nil && !matcher(key) {
+			return true, nil
+		}
+		// 如果需要过滤过期键，检查键是否过期
+		if filterExpired {
+			chunk, err := db.dataFiles.Read(pos)
+			if err != nil {
+				return false, err
+			}
+			record := decodeLogRecord(chunk)
+			if record.Type == LogRecordDeleted || record.IsExpired(now) {
+				return true, nil
+			}
+		}
+		cont, err := handleFn(key)
+		if err != nil || !cont {
+			return false, err
+		}
+		return true, nil
 	})
 	return nil
 }
 
-// DescendKeysRange calls handleFn for keys within a range in the db in descending order.
-// Since our expiry time is stored in the value, if you want to filter expired keys,
-// you need to set parameter filterExpired to true. But the performance will be affected.
-// Because we need to read the value of each key to determine if it is expired.
+// DescendKeysRange 以降序对数据库中指定范围内的每个键调用 handleFn
+// 如果提供了 pattern，则只处理匹配正则表达式的键
+// reverse 参数控制是否过滤过期键（true 表示过滤过期键）
 func (db *DB) DescendKeysRange(startKey, endKey, pattern []byte, filterExpired bool, handleFn func(k []byte) (bool, error)) error {
 	db.mu.RLock()
 	defer db.mu.RUnlock()
 
-	var reg *regexp.Regexp
+	var matcher func([]byte) bool
 	if len(pattern) > 0 {
-		var err error
-		reg, err = regexp.Compile(string(pattern))
+		re, err := regexp.Compile(string(pattern))
 		if err != nil {
 			return err
 		}
+		matcher = func(key []byte) bool {
+			return re.Match(key)
+		}
 	}
 
+	now := time.Now().UnixNano()
 	db.index.DescendRange(startKey, endKey, func(key []byte, pos *wal.ChunkPosition) (bool, error) {
-		if reg != nil && !reg.Match(key) {
+		if matcher != nil && !matcher(key) {
 			return true, nil
 		}
+		// 如果需要过滤过期键，检查键是否过期
 		if filterExpired {
 			chunk, err := db.dataFiles.Read(pos)
 			if err != nil {
 				return false, err
 			}
-			if value := db.checkValue(chunk); value == nil {
+			record := decodeLogRecord(chunk)
+			if record.Type == LogRecordDeleted || record.IsExpired(now) {
 				return true, nil
 			}
 		}
-		return handleFn(key)
+		cont, err := handleFn(key)
+		if err != nil || !cont {
+			return false, err
+		}
+		return true, nil
 	})
 	return nil
 }
 
-func (db *DB) checkValue(chunk []byte) []byte {
-	record := decodeLogRecord(chunk)
+// DescendKeys 以降序对数据库中的每个键调用 handleFn
+// filterExpired 参数控制是否过滤过期键（true 表示过滤过期键）
+func (db *DB) DescendKeys(prefix []byte, filterExpired bool, handleFn func(k []byte) (bool, error)) {
+	db.mu.RLock()
+	defer db.mu.RUnlock()
+
 	now := time.Now().UnixNano()
-	if record.Type != LogRecordDeleted && !record.IsExpired(now) {
-		return record.Value
-	}
-	return nil
-}
-
-func checkOptions(options Options) error {
-	if options.DirPath == "" {
-		return errors.New("database dir path is empty")
-	}
-	if options.SegmentSize <= 0 {
-		return errors.New("database data file size must be greater than 0")
-	}
-
-	if len(options.AutoMergeCronExpr) > 0 {
-		if _, err := cron.NewParser(cron.SecondOptional | cron.Minute | cron.Hour | cron.Dom | cron.Month | cron.Dow | cron.Descriptor).
-			Parse(options.AutoMergeCronExpr); err != nil {
-			return fmt.Errorf("database auto merge cron expression is invalid, err: %s", err)
+	db.index.Descend(func(key []byte, pos *wal.ChunkPosition) (bool, error) {
+		if len(prefix) > 0 && !bytes.HasPrefix(key, prefix) {
+			return true, nil
 		}
-	}
-
-	return nil
+		// 如果需要过滤过期键，检查键是否过期
+		if filterExpired {
+			chunk, err := db.dataFiles.Read(pos)
+			if err != nil {
+				return false, err
+			}
+			record := decodeLogRecord(chunk)
+			if record.Type == LogRecordDeleted || record.IsExpired(now) {
+				return true, nil
+			}
+		}
+		cont, err := handleFn(key)
+		if err != nil || !cont {
+			return false, err
+		}
+		return true, nil
+	})
 }
 
-// loadIndexFromWAL loads index from WAL.
-// It will iterate over all the WAL files and read data
-// from them to rebuild the index.
+// Stat 返回数据库的统计信息
+func (db *DB) Stat() Stat {
+	db.mu.RLock()
+	defer db.mu.RUnlock()
+
+	stat := Stat{
+		KeysNum: db.index.Size(),
+	}
+
+	_ = filepath.Walk(db.options.DirPath, func(path string, info os.FileInfo, err error) error {
+		if err != nil {
+			return err
+		}
+		if !info.IsDir() {
+			stat.DiskSize += info.Size()
+		}
+		return nil
+	})
+
+	return stat
+}
+
+// TTL 返回键的剩余生存时间
+// 如果键不存在，返回 ErrKeyNotFound
+// 如果键存在但没有关联的过期时间，返回 -1
+func (db *DB) TTL(key []byte) (time.Duration, error) {
+	batch := db.batchPool.Get().(*Batch)
+	batch.init(true, false, db)
+	defer func() {
+		_ = batch.Commit()
+		batch.reset()
+		db.batchPool.Put(batch)
+	}()
+	return batch.TTL(key)
+}
+
+// Expire 设置键的过期时间
+// 如果键不存在，返回 ErrKeyNotFound
+func (db *DB) Expire(key []byte, ttl time.Duration) error {
+	batch := db.batchPool.Get().(*Batch)
+	defer func() {
+		batch.reset()
+		db.batchPool.Put(batch)
+	}()
+	batch.init(false, false, db)
+	if err := batch.Expire(key, ttl); err != nil {
+		_ = batch.Rollback()
+		return err
+	}
+	return batch.Commit()
+}
+
+// DeleteExpiredKeys 以升序扫描整个索引以删除过期键
+// 这是一个耗时操作，因此需要指定超时时间
+// 以防止数据库长时间不可用
+func (db *DB) DeleteExpiredKeys(timeout time.Duration) error {
+	// 设置超时
+	ctx, cancel := context.WithTimeout(context.Background(), timeout)
+	defer cancel()
+	done := make(chan struct{}, 1)
+
+	var innerErr error
+	now := time.Now().UnixNano()
+	go func(ctx context.Context) {
+		db.mu.Lock()
+		defer db.mu.Unlock()
+		for {
+			// 从 db.index 中选择 100 个键
+			type keyPos struct {
+				key []byte
+				pos *wal.ChunkPosition
+			}
+			positions := make([]keyPos, 0, 100)
+			db.index.AscendGreaterOrEqual(db.expiredCursorKey, func(k []byte, pos *wal.ChunkPosition) (bool, error) {
+				positions = append(positions, keyPos{key: k, pos: pos})
+				if len(positions) >= 100 {
+					return false, nil
+				}
+				return true, nil
+			})
+
+			if len(positions) == 0 {
+				db.expiredCursorKey = nil
+				done <- struct{}{}
+				break
+			}
+
+			// 更新游标
+			db.expiredCursorKey = positions[len(positions)-1].key
+
+			// 删除过期键
+			for _, kp := range positions {
+				chunk, err := db.dataFiles.Read(kp.pos)
+				if err != nil {
+					innerErr = err
+					done <- struct{}{}
+					return
+				}
+				record := decodeLogRecord(chunk)
+				if record.IsExpired(now) {
+					db.index.Delete(kp.key)
+				}
+			}
+		}
+	}(ctx)
+
+	select {
+	case <-done:
+		return innerErr
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+}
+
+// loadIndexFromWAL 从 WAL 加载索引
+// 它将遍历所有 WAL 文件并从中读取数据以重建索引
 func (db *DB) loadIndexFromWAL() error {
 	mergeFinSegmentId, err := getMergeFinSegmentId(db.options.DirPath)
 	if err != nil {
@@ -712,13 +804,13 @@ func (db *DB) loadIndexFromWAL() error {
 	}
 	indexRecords := make(map[uint64][]*IndexRecord)
 	now := time.Now().UnixNano()
-	// get a reader for WAL
+	// 获取 WAL 的 reader
 	reader := db.dataFiles.NewReader()
 	db.dataFiles.SetIsStartupTraversal(true)
 	for {
-		// if the current segment id is less than the mergeFinSegmentId,
-		// we can skip this segment because it has been merged,
-		// and we can load index from the hint file directly.
+		// 如果当前 segment id 小于等于 mergeFinSegmentId，
+		// 我们可以跳过这个 segment，因为它已经被合并，
+		// 我们可以直接从 hint 文件加载索引
 		if reader.CurrentSegmentId() <= mergeFinSegmentId {
 			reader.SkipCurrentSegment()
 			continue
@@ -731,11 +823,11 @@ func (db *DB) loadIndexFromWAL() error {
 			}
 			return err
 		}
-		// decode and get log record
+		// 解码并获取日志记录
 		record := decodeLogRecord(chunk)
 
-		// if we get the end of a batch,
-		// all records in this batch are ready to be indexed.
+		// 如果我们到达了批处理的末尾，
+		// 那么该批处理中的所有记录都准备好被索引
 		if record.Type == LogRecordBatchFinished {
 			batchId, err := snowflake.ParseBytes(record.Key)
 			if err != nil {
@@ -749,20 +841,20 @@ func (db *DB) loadIndexFromWAL() error {
 					db.index.Delete(idxRecord.key)
 				}
 			}
-			// delete indexRecords according to batchId after indexing
+			// 索引后根据 batchId 删除 indexRecords
 			delete(indexRecords, uint64(batchId))
 		} else if record.Type == LogRecordNormal && record.BatchId == mergeFinishedBatchID {
-			// if the record is a normal record and the batch id is 0,
-			// it means that the record is involved in the merge operation.
-			// so put the record into index directly.
+			// 如果记录是正常记录且 batch id 为 0，
+			// 这意味着该记录参与了合并操作。
+			// 因此直接将记录放入索引
 			db.index.Put(record.Key, position)
 		} else {
-			// expired records should not be indexed
+			// 过期记录不应被索引
 			if record.IsExpired(now) {
 				db.index.Delete(record.Key)
 				continue
 			}
-			// put the record into the temporary indexRecords
+			// 将记录放入临时 indexRecords
 			indexRecords[record.BatchId] = append(indexRecords[record.BatchId],
 				&IndexRecord{
 					key:        record.Key,
@@ -773,61 +865,4 @@ func (db *DB) loadIndexFromWAL() error {
 	}
 	db.dataFiles.SetIsStartupTraversal(false)
 	return nil
-}
-
-// DeleteExpiredKeys scan the entire index in ascending order to delete expired keys.
-// It is a time-consuming operation, so we need to specify a timeout
-// to prevent the DB from being unavailable for a long time.
-func (db *DB) DeleteExpiredKeys(timeout time.Duration) error {
-	// set timeout
-	ctx, cancel := context.WithTimeout(context.Background(), timeout)
-	defer cancel()
-	done := make(chan struct{}, 1)
-
-	var innerErr error
-	now := time.Now().UnixNano()
-	go func(ctx context.Context) {
-		db.mu.Lock()
-		defer db.mu.Unlock()
-		for {
-			// select 100 keys from the db.index
-			positions := make([]*wal.ChunkPosition, 0, 100)
-			db.index.AscendGreaterOrEqual(db.expiredCursorKey, func(k []byte, pos *wal.ChunkPosition) (bool, error) {
-				positions = append(positions, pos)
-				if len(positions) >= 100 {
-					return false, nil
-				}
-				return true, nil
-			})
-
-			// If keys in the db.index has been traversed, len(positions) will be 0.
-			if len(positions) == 0 {
-				db.expiredCursorKey = nil
-				done <- struct{}{}
-				return
-			}
-
-			// delete from index if the key is expired.
-			for _, pos := range positions {
-				chunk, err := db.dataFiles.Read(pos)
-				if err != nil {
-					innerErr = err
-					done <- struct{}{}
-					return
-				}
-				record := decodeLogRecord(chunk)
-				if record.IsExpired(now) {
-					db.index.Delete(record.Key)
-				}
-				db.expiredCursorKey = record.Key
-			}
-		}
-	}(ctx)
-
-	select {
-	case <-ctx.Done():
-		return innerErr
-	case <-done:
-		return innerErr
-	}
 }

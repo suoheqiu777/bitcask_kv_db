@@ -20,16 +20,16 @@ const (
 	mergeFinishedBatchID = 0
 )
 
-// Merge merges all the data files in the database.
-// It will iterate all the data files, find the valid data,
-// and rewrite the data to the new data file.
+// Merge 合并数据库中的所有数据文件
+// 它将遍历所有数据文件，找到有效数据
+// 并将数据重写到新的数据文件中
 //
-// Merge operation maybe a very time-consuming operation when the database is large.
-// So it is recommended to perform this operation when the database is idle.
+// 当数据库较大时，合并操作可能非常耗时
+// 因此建议在数据库空闲时执行此操作
 //
-// If reopenAfterDone is true, the original file will be replaced by the merge file,
-// and db's index will be rebuilt after the merge completes.
-func (db *DB) Merge(reopenAfterDone bool) error { //替换并重建当前 DB
+// 如果 reopenAfterDone 为 true，原始文件将被合并文件替换
+// 合并完成后将重建 db 的索引
+func (db *DB) Merge(reopenAfterDone bool) error {
 	if err := db.doMerge(); err != nil {
 		return err
 	}
@@ -40,23 +40,23 @@ func (db *DB) Merge(reopenAfterDone bool) error { //替换并重建当前 DB
 	db.mu.Lock()
 	defer db.mu.Unlock()
 
-	// close current files
+	// 关闭当前文件
 	_ = db.closeFiles()
 
-	// replace original file
+	// 替换原始文件
 	err := loadMergeFiles(db.options.DirPath)
 	if err != nil {
 		return err
 	}
 
-	// open data files
+	// 打开数据文件
 	if db.dataFiles, err = db.openWalFiles(); err != nil {
 		return err
 	}
 
-	// discard the old index first.
+	// 首先丢弃旧索引
 	db.index = index.NewIndexer()
-	// rebuild index
+	// 重建索引
 	if err = db.loadIndex(); err != nil {
 		return err
 	}
@@ -64,43 +64,43 @@ func (db *DB) Merge(reopenAfterDone bool) error { //替换并重建当前 DB
 	return nil
 }
 
-func (db *DB) doMerge() error { //生成新数据
+func (db *DB) doMerge() error { // 生成新数据
 	db.mu.Lock()
-	// check if the database is closed
+	// 检查数据库是否已关闭
 	if db.closed {
 		db.mu.Unlock()
 		return ErrDBClosed
 	}
-	// check if the data files is empty
+	// 检查数据文件是否为空
 	if db.dataFiles.IsEmpty() {
 		db.mu.Unlock()
 		return nil
 	}
-	// check if the merge operation is running
+	// 检查合并操作是否正在运行
 	if atomic.LoadUint32(&db.mergeRunning) == 1 {
 		db.mu.Unlock()
 		return ErrMergeRunning
 	}
-	// set the mergeRunning flag to true
+	// 将 mergeRunning 标志设置为 true
 	atomic.StoreUint32(&db.mergeRunning, 1)
-	// set the mergeRunning flag to false when the merge operation is completed
+	// 合并操作完成时将 mergeRunning 标志设置为 false
 	defer atomic.StoreUint32(&db.mergeRunning, 0)
 
 	prevActiveSegId := db.dataFiles.ActiveSegmentID()
-	// rotate the write-ahead log, create a new active segment file.
-	// so all the older segment files will be merged.
+	// 旋转预写日志，创建新的活动 segment 文件
+	// 因此所有较旧的 segment 文件都将被合并
 	if err := db.dataFiles.OpenNewActiveSegment(); err != nil {
 		db.mu.Unlock()
 		return err
 	}
 
-	// we can unlock the mutex here, because the write-ahead log files has been rotated,
-	// and the new active segment file will be used for the subsequent writes.
-	// Our Merge operation will only read from the older segment files.
+	// 我们可以在这里释放互斥锁，因为预写日志文件已经旋转
+	// 新的活动 segment 文件将用于后续写入
+	// 我们的合并操作只会从较旧的 segment 文件中读取
 	db.mu.Unlock()
 
-	// open a merge db to write the data to the new data file.
-	// delete the merge directory if it exists and create a new one.
+	// 打开一个合并数据库，将数据写入新数据文件
+	// 如果存在则删除合并目录并创建一个新的
 	mergeDB, err := db.openMergeDB()
 	if err != nil {
 		return err
@@ -113,7 +113,7 @@ func (db *DB) doMerge() error { //生成新数据
 	now := time.Now().UnixNano()
 	defer bytebufferpool.Put(buf)
 
-	// iterate all the data files, and write the valid data to the new data file.
+	// 遍历所有数据文件，并将有效数据写入新数据文件
 	reader := db.dataFiles.NewReaderWithMax(prevActiveSegId)
 	for {
 		buf.Reset()
@@ -125,25 +125,25 @@ func (db *DB) doMerge() error { //生成新数据
 			return err
 		}
 		record := decodeLogRecord(chunk)
-		// Only handle the normal log record, LogRecordDeleted and LogRecordBatchFinished
-		// will be ignored, because they are not valid data.
+		// 仅处理普通日志记录，LogRecordDeleted 和 LogRecordBatchFinished
+		// 将被忽略，因为它们不是有效数据
 		if record.Type == LogRecordNormal && (record.Expire == 0 || record.Expire > now) {
 			db.mu.RLock()
 			indexPos := db.index.Get(record.Key)
 			db.mu.RUnlock()
 			if indexPos != nil && positionEquals(indexPos, position) {
-				// clear the batch id of the record,
-				// all data after merge will be valid data, so the batch id should be 0.
+				// 清除记录的 batch id
+				// 合并后的所有数据都是有效数据，因此 batch id 应为 0
 				record.BatchId = mergeFinishedBatchID
-				// Since the mergeDB will never be used for any read or write operations,
-				// it is not necessary to update the index.
+				// 由于 mergeDB 永远不会用于任何读写操作
+				// 因此不需要更新索引
 				newPosition, err := mergeDB.dataFiles.Write(encodeLogRecord(record, mergeDB.encodeHeader, buf))
 				if err != nil {
 					return err
 				}
-				// And now we should write the new position to the write-ahead log,
-				// which is so-called HINT FILE in bitcask paper.
-				// The HINT FILE will be used to rebuild the index quickly when the database is restarted.
+				// 现在我们应该将新位置写入预写日志
+				// 这就是 bitcask 论文中所谓的 HINT FILE（提示文件）
+				// HINT FILE 将在数据库重启时用于快速重建索引
 				_, err = mergeDB.hintFile.Write(encodeHintRecord(record.Key, newPosition))
 				if err != nil {
 					return err
@@ -152,9 +152,9 @@ func (db *DB) doMerge() error { //生成新数据
 		}
 	}
 
-	// After rewrite all the data, we should add a file to indicate that the merge operation is completed.
-	// So when we restart the database, we can know that the merge is completed if the file exists,
-	// otherwise, we will delete the merge directory and redo the merge operation again.
+	// 重写所有数据后，我们应该添加一个文件以指示合并操作已完成
+	// 因此当数据库重启时，如果文件存在，我们可以知道合并已完成
+	// 否则，我们将删除合并目录并再次执行合并操作
 	mergeFinFile, err := mergeDB.openMergeFinishedFile()
 	if err != nil {
 		return err
@@ -163,24 +163,24 @@ func (db *DB) doMerge() error { //生成新数据
 	if err != nil {
 		return err
 	}
-	// close the merge finished file
+	// 关闭合并完成文件
 	if err := mergeFinFile.Close(); err != nil {
 		return err
 	}
 
-	// all done successfully, return nil
+	// 全部成功完成，返回 nil
 	return nil
 }
 
 func (db *DB) openMergeDB() (*DB, error) {
 	mergePath := mergeDirPath(db.options.DirPath)
-	// delete the merge directory if it exists
+	// 如果存在则删除合并目录
 	if err := os.RemoveAll(mergePath); err != nil {
 		return nil, err
 	}
 	options := db.options
-	// we don't need to use the original sync policy,
-	// because we can sync the data file manually after the merge operation is completed.
+	// 我们不需要使用原始的同步策略
+	// 因为我们可以在合并操作完成后手动同步数据文件
 	options.Sync, options.BytesPerSync = false, 0
 	options.DirPath = mergePath
 	mergeDB, err := Open(options)
@@ -188,10 +188,10 @@ func (db *DB) openMergeDB() (*DB, error) {
 		return nil, err
 	}
 
-	// open the hint files to write the new position of the data.
+	// 打开 hint 文件以写入数据的新位置
 	hintFile, err := wal.Open(wal.Options{
 		DirPath: options.DirPath,
-		// we don't need to rotate the hint file, just write all data to a single file.
+		// 我们不需要旋转 hint 文件，只需将所有数据写入单个文件
 		SegmentSize:    math.MaxInt64,
 		SegmentFileExt: hintFileNameSuffix,
 		Sync:           false,
@@ -226,20 +226,20 @@ func positionEquals(a, b *wal.ChunkPosition) bool {
 		a.ChunkOffset == b.ChunkOffset
 }
 
-// loadMergeFiles loads all the merge files, and copy the data to the original data directory.
-// If there is no merge files, or the merge operation is not completed, it will return nil.
+// loadMergeFiles 加载所有合并文件，并将数据复制到原始数据目录
+// 如果没有合并文件，或者合并操作未完成，它将返回 nil
 func loadMergeFiles(dirPath string) error {
-	// check if there is a merge directory
+	// 检查是否存在合并目录
 	mergeDirPath := mergeDirPath(dirPath)
 	if _, err := os.Stat(mergeDirPath); err != nil {
-		// does not exist, just return.
+		// 不存在，直接返回
 		if os.IsNotExist(err) {
 			return nil
 		}
 		return err
 	}
 
-	// remove the merge directory at last
+	// 最后删除合并目录
 	defer func() {
 		_ = os.RemoveAll(mergeDirPath)
 	}()
@@ -260,37 +260,37 @@ func loadMergeFiles(dirPath string) error {
 		_ = os.Rename(srcFile, destFile)
 	}
 
-	// get the merge finished segment id
+	// 获取合并完成的 segment id
 	mergeFinSegmentId, err := getMergeFinSegmentId(mergeDirPath)
 	if err != nil {
 		return err
 	}
-	// now we get the merge finished segment id, so all the segment id less than the merge finished segment id
-	// should be moved to the original data directory, and the original data files should be deleted.
+	// 现在我们获取了合并完成的 segment id，因此所有 segment id 小于合并完成 segment id
+	// 的文件都应该移动到原始数据目录，并且应该删除原始数据文件
 	for fileId := uint32(1); fileId <= mergeFinSegmentId; fileId++ {
 		destFile := wal.SegmentFileName(dirPath, dataFileNameSuffix, fileId)
-		// will have bug here if continue, check it later.todo
+		// 如果继续这里可能会有 bug，稍后检查。
 
-		// If we call Merge multiple times, some segment files will be deleted earlier, so just skip them.
+		// 如果我们多次调用 Merge，某些 segment 文件可能会更早被删除，因此直接跳过
 		// if _, err = os.Stat(destFile); os.IsNotExist(err) {
 		// 	continue
 		// } else if err != nil {
 		// 	return err
 		// }
 
-		// remove the original data file
+		// 删除原始数据文件
 		if _, err = os.Stat(destFile); err == nil {
 			if err = os.Remove(destFile); err != nil {
 				return err
 			}
 		}
-		// move the merge data file to the original data directory
+		// 将合并数据文件移动到原始数据目录
 		copyFile(dataFileNameSuffix, fileId, false)
 	}
 
-	// copy MERGEFINISHED and HINT files to the original data directory
-	// there is only one merge finished file, so the file id is always 1,
-	// the same as the hint file.
+	// 将 MERGEFINISHED 和 HINT 文件复制到原始数据目录
+	// 只有一个合并完成文件，因此文件 id 始终为 1
+	// hint 文件也是如此
 	copyFile(mergeFinNameSuffix, 1, true)
 	copyFile(hintFileNameSuffix, 1, true)
 
@@ -298,19 +298,19 @@ func loadMergeFiles(dirPath string) error {
 }
 
 func getMergeFinSegmentId(mergePath string) (wal.SegmentID, error) {
-	// check if the merge operation is completed
+	// 检查合并操作是否完成
 	mergeFinFile, err := os.Open(wal.SegmentFileName(mergePath, mergeFinNameSuffix, 1))
 	if err != nil {
-		// if the merge finished file does not exist, it means that the merge operation is not completed.
-		// so we should remove the merge directory and return nil.
+		// 如果合并完成文件不存在，表示合并操作未完成
+		// 因此我们应该删除合并目录并返回 nil
 		return 0, nil
 	}
 	defer func() {
 		_ = mergeFinFile.Close()
 	}()
 
-	// Only 4 bytes are needed to store the segment id.
-	// And the first 7 bytes are chunk header.
+	// 仅需 4 个字节即可存储 segment id
+	// 并且前 7 个字节是 chunk 头
 	mergeFinBuf := make([]byte, 4)
 	if _, err := mergeFinFile.ReadAt(mergeFinBuf, 7); err != nil {
 		return 0, err
@@ -322,7 +322,7 @@ func getMergeFinSegmentId(mergePath string) (wal.SegmentID, error) {
 func (db *DB) loadIndexFromHintFile() error {
 	hintFile, err := wal.Open(wal.Options{
 		DirPath: db.options.DirPath,
-		// we don't need to rotate the hint file, just write all data to the same file.
+		// 我们不需要旋转 hint 文件，只需将所有数据写入同一文件
 		SegmentSize:    math.MaxInt64,
 		SegmentFileExt: hintFileNameSuffix,
 	})
@@ -333,7 +333,7 @@ func (db *DB) loadIndexFromHintFile() error {
 		_ = hintFile.Close()
 	}()
 
-	// read all the hint records from the hint file
+	// 从 hint 文件读取所有 hint 记录
 	reader := hintFile.NewReader()
 	hintFile.SetIsStartupTraversal(true)
 	for {
@@ -346,8 +346,8 @@ func (db *DB) loadIndexFromHintFile() error {
 		}
 
 		key, position := decodeHintRecord(chunk)
-		// All the hint records are valid because it is generated by the merge operation.
-		// So just put them into the index without checking.
+		// 所有 hint 记录都是有效的，因为它们是由合并操作生成的
+		// 因此直接将它们放入索引中，无需检查
 		db.index.Put(key, position)
 	}
 	hintFile.SetIsStartupTraversal(false)

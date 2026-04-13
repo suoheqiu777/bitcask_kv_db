@@ -11,41 +11,41 @@ import (
 	"github.com/valyala/bytebufferpool"
 )
 
-// Batch is a batch operations of the database.
-// If readonly is true, you can only get data from the batch by Get method.
-// An error will be returned if you try to use Put or Delete method.
+// Batch 是数据库的批处理操作
+// 如果 readonly 为 true，则只能通过 Get 方法从批处理中获取数据
+// 如果尝试使用 Put 或 Delete 方法，将返回错误
 //
-// If readonly is false, you can use Put and Delete method to write data to the batch.
-// The data will be written to the database permanently after you call Commit method.
+// 如果 readonly 为 false，则可以使用 Put 和 Delete 方法将数据写入批处理
+// 在调用 Commit 方法后，数据将永久写入数据库
 //
-// NB. There can only one write batch and multi read-only batches at the same time.
-// And the db method is not allowed to use before the batch commit/rollback.
-// So a typical usage of Batch is like:
+// 注意：同一时间只能有一个写批处理和多个只读批处理
+// 而且在批处理提交/回滚之前不允许使用 DB 方法
+// 因此，批处理的典型用法如下：
 //
 // batch := db.NewBatch(rosedb.DefaultBatchOptions)
-// batch.Put/batch.Get (and other methods)
-// /* 1. a new write batch is not allowed */
-// /* 2. invoke DB method is not allowed, like db.Put */
-// batch.Commit() or batch.Rollback()
+// batch.Put/batch.Get (及其他方法)
+// /* 1. 不允许新的写批处理 */
+// /* 2. 不允许调用 DB 方法，如 db.Put */
+// batch.Commit() 或 batch.Rollback()
 //
-// Batch is not a transaction, it does not guarantee isolation.
-// But it can guarantee atomicity, consistency and durability(if the Sync options is true).
+// 批处理不是事务，它不保证隔离性
+// 但它可以保证原子性、一致性和持久性（如果 Sync 选项为 true）
 //
-// You must call Commit or Rollback method after using the batch,
-// otherwise the DB will be locked in an unexpected way.
+// 使用批处理后必须调用 Commit 或 Rollback 方法
+// 否则数据库将以意外方式锁定
 type Batch struct {
 	db               *DB
-	pendingWrites    []*LogRecord     // save the data to be written   内存，缓存区  这次 batch 最终准备写入 WAL 的记录清单
-	pendingWritesMap map[uint64][]int // map record hash key to index, fast lookup to pendingWrites
+	pendingWrites    []*LogRecord     // 保存待写入的数据   内存，缓冲区  这次 batch 最终准备写入 WAL 的记录清单
+	pendingWritesMap map[uint64][]int // 将记录哈希键映射到索引，快速查找 pendingWrites
 	options          BatchOptions
 	mu               sync.RWMutex
-	committed        bool // whether the batch has been committed
-	rollbacked       bool // whether the batch has been rollbacked
+	committed        bool // 批处理是否已提交
+	rollbacked       bool // 批处理是否已回滚
 	batchId          *snowflake.Node
-	buffers          []*bytebufferpool.ByteBuffer //内存复用优化字段
+	buffers          []*bytebufferpool.ByteBuffer // 内存复用优化字段
 }
 
-// NewBatch creates a new Batch instance.
+// NewBatch 创建一个新的 Batch 实例
 func (db *DB) NewBatch(options BatchOptions) *Batch {
 	batch := &Batch{
 		db:         db,
@@ -92,7 +92,7 @@ func (b *Batch) reset() {
 	b.pendingWritesMap = nil
 	b.committed = false
 	b.rollbacked = false
-	// put all buffers back to the pool
+	// 将所有缓冲区放回池中
 	for _, buf := range b.buffers {
 		bytebufferpool.Put(buf)
 	}
@@ -115,7 +115,7 @@ func (b *Batch) unlock() {
 	}
 }
 
-// Put adds a key-value pair to the batch for writing.
+// Put 将键值对添加到批处理中以供写入
 func (b *Batch) Put(key, value []byte) error {
 	if len(key) == 0 {
 		return ErrKeyIsEmpty
@@ -128,11 +128,11 @@ func (b *Batch) Put(key, value []byte) error {
 	}
 
 	b.mu.Lock()
-	// write to pendingWrites
+	// 写入 pendingWrites
 	record := b.lookupPendingWrites(key)
 	if record == nil {
-		// if the key does not exist in pendingWrites, write a new record
-		// the record will be put back to the pool when the batch is committed or rollbacked
+		// 如果键在 pendingWrites 中不存在，则写入一条新记录
+		// 该记录将在批处理提交或回滚时放回池中
 		record = b.db.recordPool.Get().(*LogRecord)
 		b.appendPendingWrites(key, record)
 	}
@@ -144,7 +144,7 @@ func (b *Batch) Put(key, value []byte) error {
 	return nil
 }
 
-// PutWithTTL adds a key-value pair with ttl to the batch for writing.
+// PutWithTTL 将带 TTL 的键值对添加到批处理中以供写入
 func (b *Batch) PutWithTTL(key, value []byte, ttl time.Duration) error {
 	if len(key) == 0 {
 		return ErrKeyIsEmpty
@@ -157,11 +157,11 @@ func (b *Batch) PutWithTTL(key, value []byte, ttl time.Duration) error {
 	}
 
 	b.mu.Lock()
-	// write to pendingWrites
+	// 写入 pendingWrites
 	record := b.lookupPendingWrites(key)
 	if record == nil {
-		// if the key does not exist in pendingWrites, write a new record
-		// the record will be put back to the pool when the batch is committed or rollbacked
+		// 如果键在 pendingWrites 中不存在，则写入一条新记录
+		// 该记录将在批处理提交或回滚时放回池中
 		record = b.db.recordPool.Get().(*LogRecord)
 		b.appendPendingWrites(key, record)
 	}
@@ -173,7 +173,7 @@ func (b *Batch) PutWithTTL(key, value []byte, ttl time.Duration) error {
 	return nil
 }
 
-// Get retrieves the value associated with a given key from the batch.
+// Get 从批处理中检索与给定键关联的值
 func (b *Batch) Get(key []byte) ([]byte, error) {
 	if len(key) == 0 {
 		return nil, ErrKeyIsEmpty
@@ -183,12 +183,12 @@ func (b *Batch) Get(key []byte) ([]byte, error) {
 	}
 
 	now := time.Now().UnixNano()
-	// get from pendingWrites
+	// 从 pendingWrites 中获取
 	b.mu.RLock()
 	record := b.lookupPendingWrites(key)
 	b.mu.RUnlock()
 
-	// if the record is in pendingWrites, return the value directly
+	// 如果记录在 pendingWrites 中，直接返回值
 	if record != nil {
 		if record.Type == LogRecordDeleted || record.IsExpired(now) {
 			return nil, ErrKeyNotFound
@@ -196,7 +196,7 @@ func (b *Batch) Get(key []byte) ([]byte, error) {
 		return record.Value, nil
 	}
 
-	// get key/value from data file
+	// 从数据文件中获取键/值
 	chunkPosition := b.db.index.Get(key)
 	if chunkPosition == nil {
 		return nil, ErrKeyNotFound
@@ -206,7 +206,7 @@ func (b *Batch) Get(key []byte) ([]byte, error) {
 		return nil, err
 	}
 
-	// check if the record is deleted or expired
+	// 检查记录是否已删除或过期
 	record = decodeLogRecord(chunk)
 	if record.Type == LogRecordDeleted {
 		panic("Deleted data cannot exist in the index")
@@ -218,7 +218,7 @@ func (b *Batch) Get(key []byte) ([]byte, error) {
 	return record.Value, nil
 }
 
-// Delete marks a key for deletion in the batch.
+// Delete 在批处理中标记键以供删除
 func (b *Batch) Delete(key []byte) error {
 	if len(key) == 0 {
 		return ErrKeyIsEmpty
@@ -231,7 +231,7 @@ func (b *Batch) Delete(key []byte) error {
 	}
 
 	b.mu.Lock()
-	// only need key and type when deleting a value.
+	// 仅在删除值时需要键和类型
 	var exist bool
 	record := b.lookupPendingWrites(key)
 	if record != nil {
@@ -252,7 +252,7 @@ func (b *Batch) Delete(key []byte) error {
 	return nil
 }
 
-// Exist checks if the key exists in the database.
+// Exist 检查键是否存在于数据库中
 func (b *Batch) Exist(key []byte) (bool, error) {
 	if len(key) == 0 {
 		return false, ErrKeyIsEmpty
@@ -262,7 +262,7 @@ func (b *Batch) Exist(key []byte) (bool, error) {
 	}
 
 	now := time.Now().UnixNano()
-	// check if the key exists in pendingWrites
+	// 检查键是否存在于 pendingWrites 中
 	b.mu.RLock()
 	record := b.lookupPendingWrites(key)
 	b.mu.RUnlock()
@@ -271,13 +271,13 @@ func (b *Batch) Exist(key []byte) (bool, error) {
 		return record.Type != LogRecordDeleted && !record.IsExpired(now), nil
 	}
 
-	// check if the key exists in index
+	// 检查键是否存在于索引中
 	position := b.db.index.Get(key)
 	if position == nil {
 		return false, nil
 	}
 
-	// check if the record is deleted or expired
+	// 检查记录是否已删除或过期
 	chunk, err := b.db.dataFiles.Read(position)
 	if err != nil {
 		return false, err
@@ -291,7 +291,7 @@ func (b *Batch) Exist(key []byte) (bool, error) {
 	return true, nil
 }
 
-// Expire sets the ttl of the key.
+// Expire 设置键的 TTL
 func (b *Batch) Expire(key []byte, ttl time.Duration) error {
 	if len(key) == 0 {
 		return ErrKeyIsEmpty
@@ -308,16 +308,16 @@ func (b *Batch) Expire(key []byte, ttl time.Duration) error {
 
 	record := b.lookupPendingWrites(key)
 
-	// if the key exists in pendingWrites, update the expiry time directly
+	// 如果键存在于 pendingWrites 中，直接更新过期时间
 	if record != nil {
-		// return key not found if the record is deleted or expired
+		// 如果记录已删除或过期，返回键未找到
 		if record.Type == LogRecordDeleted || record.IsExpired(time.Now().UnixNano()) {
 			return ErrKeyNotFound
 		}
 		record.Expire = time.Now().Add(ttl).UnixNano()
 		return nil
 	}
-	// if the key does not exist in pendingWrites, get the value from wal
+	// 如果键不存在于 pendingWrites 中，从 WAL 中获取值
 	position := b.db.index.Get(key)
 	if position == nil {
 		return ErrKeyNotFound
@@ -329,21 +329,21 @@ func (b *Batch) Expire(key []byte, ttl time.Duration) error {
 
 	now := time.Now()
 	record = decodeLogRecord(chunk)
-	// if the record is deleted or expired, we can assume that the key does not exist,
-	// and delete the key from the index
+	// 如果记录已删除或过期，我们可以假设键不存在
+	// 并从索引中删除键
 	if record.Type == LogRecordDeleted || record.IsExpired(now.UnixNano()) {
 		b.db.index.Delete(key)
 		return ErrKeyNotFound
 	}
-	// now we get the value from wal, update the expiry time
-	// and rewrite the record to pendingWrites
+	// 现在我们从 WAL 中获取了值，更新过期时间
+	// 并将记录重写到 pendingWrites
 	record.Expire = now.Add(ttl).UnixNano()
 	b.appendPendingWrites(key, record)
 
 	return nil
 }
 
-// TTL returns the ttl of the key.
+// TTL 返回键的 TTL
 func (b *Batch) TTL(key []byte) (time.Duration, error) {
 	if len(key) == 0 {
 		return -1, ErrKeyIsEmpty
@@ -361,15 +361,15 @@ func (b *Batch) TTL(key []byte) (time.Duration, error) {
 		if record.Expire == 0 {
 			return -1, nil
 		}
-		// return key not found if the record is deleted or expired
+		// 如果记录已删除或过期，返回键未找到
 		if record.Type == LogRecordDeleted || record.IsExpired(now.UnixNano()) {
 			return -1, ErrKeyNotFound
 		}
-		// now we get the valid expiry time, we can calculate the ttl
+		// 现在我们获得了有效的过期时间，可以计算 TTL
 		return time.Duration(record.Expire - now.UnixNano()), nil
 	}
 
-	// if the key does not exist in pendingWrites, get the value from wal
+	// 如果键不存在于 pendingWrites 中，从 WAL 中获取值
 	position := b.db.index.Get(key)
 	if position == nil {
 		return -1, ErrKeyNotFound
@@ -379,7 +379,7 @@ func (b *Batch) TTL(key []byte) (time.Duration, error) {
 		return -1, err
 	}
 
-	// return key not found if the record is deleted or expired
+	// 如果记录已删除或过期，返回键未找到
 	record = decodeLogRecord(chunk)
 	if record.Type == LogRecordDeleted {
 		return -1, ErrKeyNotFound
@@ -389,7 +389,7 @@ func (b *Batch) TTL(key []byte) (time.Duration, error) {
 		return -1, ErrKeyNotFound
 	}
 
-	// now we get the valid expiry time, we can calculate the ttl
+	// 现在我们获得了有效的过期时间，可以计算 TTL
 	if record.Expire > 0 {
 		return time.Duration(record.Expire - now.UnixNano()), nil
 	}
@@ -397,7 +397,7 @@ func (b *Batch) TTL(key []byte) (time.Duration, error) {
 	return -1, nil
 }
 
-// Persist removes the ttl of the key.
+// Persist 移除键的 TTL
 func (b *Batch) Persist(key []byte) error {
 	if len(key) == 0 {
 		return ErrKeyIsEmpty
@@ -412,7 +412,7 @@ func (b *Batch) Persist(key []byte) error {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 
-	// if the key exists in pendingWrites, update the expiry time directly
+	// 如果键存在于 pendingWrites 中，直接更新过期时间
 	record := b.lookupPendingWrites(key)
 	if record != nil {
 		if record.Type == LogRecordDeleted && record.IsExpired(time.Now().UnixNano()) {
@@ -422,7 +422,7 @@ func (b *Batch) Persist(key []byte) error {
 		return nil
 	}
 
-	// check if the key exists in index
+	// 检查键是否存在于索引中
 	position := b.db.index.Get(key)
 	if position == nil {
 		return ErrKeyNotFound
@@ -434,29 +434,29 @@ func (b *Batch) Persist(key []byte) error {
 
 	record = decodeLogRecord(chunk)
 	now := time.Now().UnixNano()
-	// check if the record is deleted or expired
+	// 检查记录是否已删除或过期
 	if record.Type == LogRecordDeleted || record.IsExpired(now) {
 		b.db.index.Delete(record.Key)
 		return ErrKeyNotFound
 	}
-	// if the expiration time is 0, it means that the key has no expiration time,
-	// so we can return directly
+	// 如果过期时间为 0，表示键没有过期时间
+	// 因此可以直接返回
 	if record.Expire == 0 {
 		return nil
 	}
 
-	// set the expiration time to 0, and rewrite the record to wal
+	// 将过期时间设置为 0，并将记录重写到 WAL
 	record.Expire = 0
 	b.appendPendingWrites(key, record)
 
 	return nil
 }
 
-// Commit commits the batch, if the batch is readonly or empty, it will return directly.
+// Commit 提交批处理，如果批处理为只读或为空，则直接返回
 //
-// It will iterate the pendingWrites and write the data to the database,
-// then write a record to indicate the end of the batch to guarantee atomicity.
-// Finally, it will write the index.
+// 它将遍历 pendingWrites 并将数据写入数据库
+// 然后写入一条记录以指示批处理的结束，以保证原子性
+// 最后，它将写入索引
 func (b *Batch) Commit() error {
 	defer b.unlock()
 	if b.db.closed {
@@ -470,7 +470,7 @@ func (b *Batch) Commit() error {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 
-	// check if committed or rollbacked
+	// 检查是否已提交或已回滚
 	if b.committed {
 		return ErrBatchCommitted
 	}
@@ -480,16 +480,16 @@ func (b *Batch) Commit() error {
 
 	batchId := b.batchId.Generate()
 	now := time.Now().UnixNano()
-	// write to wal buffer
+	// 写入 WAL 缓冲区
 	for _, record := range b.pendingWrites {
 		buf := bytebufferpool.Get()
 		b.buffers = append(b.buffers, buf)
 		record.BatchId = uint64(batchId)
 		encRecord := encodeLogRecord(record, b.db.encodeHeader, buf)
-		b.db.dataFiles.PendingWrites(encRecord) //先把这条字节记录塞进 WAL 的“待写缓冲”里
+		b.db.dataFiles.PendingWrites(encRecord) // 先把这条字节记录塞进 WAL 的"待写缓冲"里
 	}
 
-	// write a record to indicate the end of the batch
+	// 写入一条记录以指示批处理的结束
 	buf := bytebufferpool.Get()
 	b.buffers = append(b.buffers, buf)
 	endRecord := encodeLogRecord(&LogRecord{
@@ -498,7 +498,7 @@ func (b *Batch) Commit() error {
 	}, b.db.encodeHeader, buf)
 	b.db.dataFiles.PendingWrites(endRecord)
 
-	// write to wal file
+	// 写入 WAL 文件
 	chunkPositions, err := b.db.dataFiles.WriteAll()
 	if err != nil {
 		b.db.dataFiles.ClearPendingWrites()
@@ -508,14 +508,14 @@ func (b *Batch) Commit() error {
 		panic("chunk positions length is not equal to pending writes length")
 	}
 
-	// flush wal if necessary
+	// 必要时刷新 WAL
 	if b.options.Sync && !b.db.options.Sync {
 		if err := b.db.dataFiles.Sync(); err != nil {
 			return err
 		}
 	}
 
-	// write to index
+	// 写入索引
 	for i, record := range b.pendingWrites {
 		if record.Type == LogRecordDeleted || record.IsExpired(now) {
 			b.db.index.Delete(record.Key)
@@ -532,7 +532,7 @@ func (b *Batch) Commit() error {
 			}
 			b.db.watcher.putEvent(e)
 		}
-		// put the record back to the pool
+		// 将记录放回池中
 		b.db.recordPool.Put(record)
 	}
 
@@ -540,8 +540,8 @@ func (b *Batch) Commit() error {
 	return nil
 }
 
-// Rollback discards an uncommitted batch instance.
-// the discard operation will clear the buffered data and release the lock.
+// Rollback 丢弃未提交的批处理实例
+// 丢弃操作将清除缓冲数据并释放锁
 func (b *Batch) Rollback() error {
 	defer b.unlock()
 
@@ -561,7 +561,7 @@ func (b *Batch) Rollback() error {
 	}
 
 	if !b.options.ReadOnly {
-		// clear pendingWrites
+		// 清除 pendingWrites
 		for _, record := range b.pendingWrites {
 			b.db.recordPool.Put(record)
 		}
@@ -575,7 +575,7 @@ func (b *Batch) Rollback() error {
 	return nil
 }
 
-// lookupPendingWrites if the key exists in pendingWrites, update the value directly
+// lookupPendingWrites 如果键存在于 pendingWrites 中，直接更新值
 func (b *Batch) lookupPendingWrites(key []byte) *LogRecord {
 	if len(b.pendingWritesMap) == 0 {
 		return nil
@@ -590,7 +590,7 @@ func (b *Batch) lookupPendingWrites(key []byte) *LogRecord {
 	return nil
 }
 
-// add new record to pendingWrites and pendingWritesMap.
+// 将新记录添加到 pendingWrites 和 pendingWritesMap
 func (b *Batch) appendPendingWrites(key []byte, record *LogRecord) {
 	b.pendingWrites = append(b.pendingWrites, record)
 	if b.pendingWritesMap == nil {

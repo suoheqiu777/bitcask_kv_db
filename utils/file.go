@@ -5,7 +5,7 @@ import (
 	"path/filepath"
 )
 
-// DirSize get directory size
+// DirSize 获取目录大小
 func DirSize(dirPath string) (int64, error) {
 	var size int64
 	err := filepath.Walk(dirPath, func(path string, info fs.FileInfo, err error) error {

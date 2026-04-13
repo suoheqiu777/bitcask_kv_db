@@ -8,8 +8,8 @@ import (
 	"github.com/rosedblabs/wal"
 )
 
-// MemoryBTree is a memory based btree implementation of the Index interface
-// It is a wrapper around the google/btree package: github.com/google/btree
+// MemoryBTree 是基于内存的 B 树索引接口实现
+// 它是 google/btree 包的包装器：github.com/google/btree
 type MemoryBTree struct {
 	tree *btree.BTree
 	lock *sync.RWMutex
@@ -158,12 +158,12 @@ func (mt *MemoryBTree) Iterator(reverse bool) IndexIterator {
 	return newMemoryBTreeIterator(mt.tree, reverse)
 }
 
-// memoryBTreeIterator represents a B-tree index iterator implementation
+// memoryBTreeIterator 表示 B 树索引迭代器实现
 type memoryBTreeIterator struct {
-	tree    *btree.BTree // underlying B-tree implementation
-	reverse bool         // indicates whether to traverse in descending order
-	current *item        // current element being traversed
-	valid   bool         // indicates if the iterator is valid
+	tree    *btree.BTree // 底层 B 树实现
+	reverse bool         // 表示是否以降序遍历
+	current *item        // 当前正在遍历的元素
+	valid   bool         // 表示迭代器是否有效
 }
 
 func newMemoryBTreeIterator(tree *btree.BTree, reverse bool) *memoryBTreeIterator {

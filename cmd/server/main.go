@@ -25,7 +25,7 @@ func main() {
 	}
 	defer db.Close()
 
-	// demo: PutMulti then GetMulti
+	// 示例：PutMulti 然后 GetMulti
 	if err := db.PutMulti(map[string][]byte{
 		"hello": []byte("rosedb"),
 		"env":   []byte(dataDir),

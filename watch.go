@@ -12,8 +12,8 @@ const (
 	WatchActionDelete
 )
 
-// Event is the event that occurs when the database is modified.
-// It is used to synchronize the watch of the database.
+// Event 是数据库被修改时发生的事件
+// 用于同步数据库的 watch
 type Event struct {
 	Action  WatchActionType
 	Key     []byte
@@ -21,11 +21,11 @@ type Event struct {
 	BatchId uint64
 }
 
-// Watcher temporarily stores event information,
-// as it is generated until it is synchronized to DB's watch.
+// Watcher 暂时存储事件信息
+// 因为它是在生成后才同步到 DB 的 watch
 //
-// If the event is overflow, It will remove the oldest data,
-// even if event hasn't been read yet.
+// 如果事件溢出，它将删除最旧的数据
+// 即使事件尚未被读取
 type Watcher struct {
 	queue eventQueue
 	mu    sync.RWMutex
@@ -49,7 +49,7 @@ func (w *Watcher) putEvent(e *Event) {
 	w.mu.Unlock()
 }
 
-// getEvent if queue is empty, it will return nil.
+// getEvent 如果队列为空，它将返回 nil
 func (w *Watcher) getEvent() *Event {
 	w.mu.RLock()
 	defer w.mu.RUnlock()
@@ -59,7 +59,7 @@ func (w *Watcher) getEvent() *Event {
 	return w.queue.pop()
 }
 
-// sendEvent send events to DB's watch
+// sendEvent 将事件发送到 DB 的 watch
 func (w *Watcher) sendEvent(c chan *Event) {
 	for {
 		event := w.getEvent()
@@ -74,8 +74,8 @@ func (w *Watcher) sendEvent(c chan *Event) {
 type eventQueue struct {
 	Events   []*Event
 	Capacity uint64
-	Front    uint64 // read point
-	Back     uint64 // write point
+	Front    uint64 // 读取点
+	Back     uint64 // 写入点
 }
 
 func (eq *eventQueue) push(e *Event) {

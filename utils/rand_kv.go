@@ -13,12 +13,12 @@ var (
 	letters = []byte("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789")
 )
 
-// GetTestKey get formatted key, for test only
+// GetTestKey 获取格式化的键，仅用于测试
 func GetTestKey(i int) []byte {
 	return fmt.Appendf(nil, "rosedb-test-key-%09d", i)
 }
 
-// RandomValue generate random value, for test only
+// RandomValue 生成随机值，仅用于测试
 func RandomValue(n int) []byte {
 	b := make([]byte, n)
 	for i := range b {

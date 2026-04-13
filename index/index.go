@@ -2,48 +2,48 @@ package index
 
 import "github.com/rosedblabs/wal"
 
-// Indexer is an interface for indexing key and position.
-// It is used to store the key and the position of the data in the WAL.
-// The index will be rebuilt when the database is opened.
-// You can implement your own indexer by implementing this interface.
+// Indexer 是索引键和位置的接口
+// 用于存储键和数据在 WAL 中的位置
+// 数据库打开时会重建索引
+// 您可以通过实现此接口来实现自己的索引器
 type Indexer interface {
-	// Put key and position into the index.
+	// Put 将键和位置放入索引
 	Put(key []byte, position *wal.ChunkPosition) *wal.ChunkPosition
 
-	// Get the position of the key in the index.
+	// Get 获取键在索引中的位置
 	Get(key []byte) *wal.ChunkPosition
 
-	// Delete the index of the key.
+	// Delete 删除键的索引
 	Delete(key []byte) (*wal.ChunkPosition, bool)
 
-	// Size represents the number of keys in the index.
+	// Size 表示索引中键的数量
 	Size() int
 
-	// Ascend iterates over items in ascending order and invokes the handler function for each item.
-	// If the handler function returns false, iteration stops.
+	// Ascend 以升序迭代项目，为每个项目调用处理函数
+	// 如果处理函数返回 false，则迭代停止
 	Ascend(handleFn func(key []byte, position *wal.ChunkPosition) (bool, error))
 
-	// AscendRange iterates in ascending order within [startKey, endKey], invoking handleFn.
-	// Stops if handleFn returns false.
+	// AscendRange 在 [startKey, endKey] 范围内以升序迭代，调用 handleFn
+	// 如果 handleFn 返回 false 则停止
 	AscendRange(startKey, endKey []byte, handleFn func(key []byte, position *wal.ChunkPosition) (bool, error))
 
-	// AscendGreaterOrEqual iterates in ascending order, starting from key >= given key,
-	// invoking handleFn. Stops if handleFn returns false.
+	// AscendGreaterOrEqual 以升序迭代，从 key >= 给定键开始
+	// 调用 handleFn。如果 handleFn 返回 false 则停止
 	AscendGreaterOrEqual(key []byte, handleFn func(key []byte, position *wal.ChunkPosition) (bool, error))
 
-	// Descend iterates over items in descending order and invokes the handler function for each item.
-	// If the handler function returns false, iteration stops.
+	// Descend 以降序迭代项目，为每个项目调用处理函数
+	// 如果处理函数返回 false，则迭代停止
 	Descend(handleFn func(key []byte, pos *wal.ChunkPosition) (bool, error))
 
-	// DescendRange iterates in descending order within [startKey, endKey], invoking handleFn.
-	// Stops if handleFn returns false.
+	// DescendRange 在 [startKey, endKey] 范围内以降序迭代，调用 handleFn
+	// 如果 handleFn 返回 false 则停止
 	DescendRange(startKey, endKey []byte, handleFn func(key []byte, position *wal.ChunkPosition) (bool, error))
 
-	// DescendLessOrEqual iterates in descending order, starting from key <= given key,
-	// invoking handleFn. Stops if handleFn returns false.
+	// DescendLessOrEqual 以降序迭代，从 key <= 给定键开始
+	// 调用 handleFn。如果 handleFn 返回 false 则停止
 	DescendLessOrEqual(key []byte, handleFn func(key []byte, position *wal.ChunkPosition) (bool, error))
 
-	// IndexIterator returns an index iterator.
+	// IndexIterator 返回索引迭代器
 	Iterator(reverse bool) IndexIterator
 }
 
@@ -53,7 +53,7 @@ const (
 	BTree IndexerType = iota
 )
 
-// Change the index type as you implement.
+// 根据实现更改索引类型
 var indexType = BTree
 
 func NewIndexer() Indexer {
@@ -65,26 +65,26 @@ func NewIndexer() Indexer {
 	}
 }
 
-// IndexIterator represents a generic index iterator interface.
+// IndexIterator 表示通用索引迭代器接口
 type IndexIterator interface {
-	// Rewind resets the iterator to its initial position.
+	// Rewind 将迭代器重置到其初始位置
 	Rewind()
 
-	// Seek positions the cursor to the element with the specified key.
+	// Seek 将光标定位到具有指定键的元素
 	Seek(key []byte)
 
-	// Next moves the cursor to the next element.
+	// Next 将光标移动到下一个元素
 	Next()
 
-	// Valid checks if the iterator is still valid for reading.
+	// Valid 检查迭代器是否仍可用于读取
 	Valid() bool
 
-	// Key returns the key of the current element.
+	// Key 返回当前元素的键
 	Key() []byte
 
-	// Value returns the value (chunk position) of the current element.
+	// Value 返回当前元素的值（chunk 位置）
 	Value() *wal.ChunkPosition
 
-	// Close releases the resources associated with the iterator.
+	// Close 释放与迭代器关联的资源
 	Close()
 }

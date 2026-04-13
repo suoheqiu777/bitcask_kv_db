@@ -8,64 +8,64 @@ import (
 	"time"
 )
 
-// Options specifies the options for opening a database.
+// Options 指定打开数据库的选项
 type Options struct {
-	// DirPath specifies the directory path where the WAL segment files will be stored.
+	// DirPath 指定存储 WAL segment 文件的目录路径
 	DirPath string
 
-	// SegmentSize specifies the maximum size of each segment file in bytes.
+	// SegmentSize 指定每个 segment 文件的最大大小（字节）
 	SegmentSize int64
 
-	// Sync is whether to synchronize writes through os buffer cache and down onto the actual disk.
-	// Setting sync is required for durability of a single write operation, but also results in slower writes.
+	// Sync 是否通过操作系统缓冲区同步写入到底层磁盘
+	// 设置 sync 是单个写操作持久性的必要条件，但也会导致写入速度变慢
 	//
-	// If false, and the machine crashes, then some recent writes may be lost.
-	// Note that if it is just the process that crashes (machine does not) then no writes will be lost.
+	// 如果为 false，并且机器崩溃，则某些最近的写入可能会丢失
+	// 请注意，如果只是进程崩溃（机器没有崩溃），则不会丢失任何写入
 	//
-	// In other words, Sync being false has the same semantics as a write
-	// system call. Sync being true means write followed by fsync.
+	// 换句话说，Sync 为 false 的语义与写入系统调用相同
+	// Sync 为 true 表示写入后跟 fsync
 	Sync bool
 
-	// BytesPerSync specifies the number of bytes to write before calling fsync.
+	// BytesPerSync 指定调用 fsync 之前写入的字节数
 	BytesPerSync uint32
 
-	// WatchQueueSize the cache length of the watch queue.
-	// if the size greater than 0, which means enable the watch.
+	// WatchQueueSize watch 队列的缓存长度
+	// 如果大小大于 0，则表示启用 watch 功能
 	WatchQueueSize uint64
 
-	// AutoMergeEnable enable the auto merge.
-	// auto merge will be triggered when cron expr is satisfied.
-	// cron expression follows the standard cron expression.
-	// e.g. "0 0 * * *" means merge at 00:00:00 every day.
-	// it also supports seconds optionally.
-	// when enable the second field, the cron expression will be like this: "0/10 * * * * *" (every 10 seconds).
-	// when auto merge is enabled, the db will be closed and reopened after merge done.
-	// do not set this shecule too frequently, it will affect the performance.
-	// refer to https://en.wikipedia.org/wiki/Cron
+	// AutoMergeEnable 启用自动合并
+	// 当 cron 表达式满足条件时会触发自动合并
+	// cron 表达式遵循标准 cron 表达式格式
+	// 例如 "0 0 * * *" 表示每天 00:00:00 执行合并
+	// 它还可选地支持秒字段
+	// 启用秒字段时，cron 表达式如下所示："0/10 * * * * *"（每 10 秒）
+	// 启用自动合并后，合并完成时会关闭并重新打开数据库
+	// 不要将此计划设置得太频繁，否则会影响性能
+	// 请参阅 https://en.wikipedia.org/wiki/Cron
 	AutoMergeCronExpr string
 }
 
-// BatchOptions specifies the options for creating a batch.
+// BatchOptions 指定创建批处理的选项
 type BatchOptions struct {
-	// Sync has the same semantics as Options.Sync.
+	// Sync 与 Options.Sync 具有相同的语义
 	Sync bool
-	// ReadOnly specifies whether the batch is read only.
+	// ReadOnly 指定批处理是否为只读
 	ReadOnly bool
 }
 
-// IteratorOptions defines configuration options for creating a new iterator.
+// IteratorOptions 定义创建新迭代器的配置选项
 type IteratorOptions struct {
-	// Prefix specifies a key prefix for filtering. If set, the iterator will only
-	// traverse keys that start with this prefix. Default is empty (no filtering).
+	// Prefix 指定用于过滤的键前缀。如果设置，迭代器将只遍历以该前缀开头的键
+	// 默认为空（不进行过滤）
 	Prefix []byte
 
-	// Reverse determines the traversal order. If true, the iterator will traverse
-	// in descending order. Default is false (ascending order).
+	// Reverse 确定遍历顺序。如果为 true，迭代器将以降序遍历
+	// 默认为 false（升序）
 	Reverse bool
 
-	// ContinueOnError determines how the iterator handles errors during iteration.
-	// If true, the iterator will log errors and continue to the next entry.
-	// If false, the iterator will stop and become invalid when an error occurs.
+	// ContinueOnError 确定迭代器在迭代期间如何处理错误
+	// 如果为 true，迭代器将记录错误并继续处理下一条记录
+	// 如果为 false，当发生错误时迭代器将停止并变为无效
 	ContinueOnError bool
 }
 

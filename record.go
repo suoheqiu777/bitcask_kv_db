@@ -7,15 +7,15 @@ import (
 	"github.com/valyala/bytebufferpool"
 )
 
-// LogRecordType is the type of the log record.
+// LogRecordType 是日志记录的类型
 type LogRecordType = byte
 
 const (
-	// LogRecordNormal is the normal log record type.
+	// LogRecordNormal 是普通日志记录类型
 	LogRecordNormal LogRecordType = iota
-	// LogRecordDeleted is the deleted log record type.
+	// LogRecordDeleted 是已删除日志记录类型
 	LogRecordDeleted
-	// LogRecordBatchFinished is the batch finished log record type.
+	// LogRecordBatchFinished 是批处理完成日志记录类型
 	LogRecordBatchFinished
 )
 
@@ -24,29 +24,29 @@ const (
 //	1  +  10  +   5   +   5   +    10  = 31
 const maxLogRecordHeaderSize = binary.MaxVarintLen32*2 + binary.MaxVarintLen64*2 + 1
 
-// LogRecord is the log record of the key/value pair.
-// It contains the key, the value, the record type and the batch id
-// It will be encoded to byte slice and written to the wal.
+// LogRecord 是键/值对的日志记录
+// 它包含键、值、记录类型和批处理 ID
+// 它将被编码为字节切片并写入 WAL
 type LogRecord struct {
 	Key     []byte
 	Value   []byte
-	Type    LogRecordType //记录类型
-	BatchId uint64        //批处理标识
-	Expire  int64         //过期时间
+	Type    LogRecordType // 记录类型
+	BatchId uint64        // 批处理标识
+	Expire  int64         // 过期时间
 }
 
-// IsExpired checks whether the log record is expired.
+// IsExpired 检查日志记录是否已过期
 func (lr *LogRecord) IsExpired(now int64) bool {
 	return lr.Expire > 0 && lr.Expire <= now
 }
 
-// IndexRecord is the index record of the key.
-// It contains the key, the record type and the position of the record in the wal.
-// Only used in start up to rebuild the index.
+// IndexRecord 是键的索引记录
+// 它包含键、记录类型和记录在 WAL 中的位置
+// 仅在启动时用于重建索引
 type IndexRecord struct {
 	key        []byte
 	recordType LogRecordType
-	position   *wal.ChunkPosition //记录数据在WAL文件中的精确位置，用于快速定位
+	position   *wal.ChunkPosition // 记录数据在 WAL 文件中的精确位置，用于快速定位
 }
 
 // +-------------+-------------+-------------+--------------+---------------+---------+--------------+
@@ -54,12 +54,12 @@ type IndexRecord struct {
 // +-------------+-------------+-------------+--------------+---------------+--------+--------------+
 //
 //	1 byte	      varint(max 10) varint(max 5)  varint(max 5) varint(max 10)  varint      varint
-func encodeLogRecord(logRecord *LogRecord, header []byte, buf *bytebufferpool.ByteBuffer) []byte { //bytebufferpool.ByteBuffer 可重用的字节缓冲区，减少内存分配
+func encodeLogRecord(logRecord *LogRecord, header []byte, buf *bytebufferpool.ByteBuffer) []byte { // bytebufferpool.ByteBuffer 可重用的字节缓冲区，减少内存分配
 	header[0] = logRecord.Type
 	index := 1
 
 	// batch id
-	index += binary.PutUvarint(header[index:], logRecord.BatchId) //都写成变长字节序列 Varint 节约空间
+	index += binary.PutUvarint(header[index:], logRecord.BatchId) // 都写成变长字节序列 Varint 节约空间
 	// key size
 	index += binary.PutVarint(header[index:], int64(len(logRecord.Key)))
 	// value size
@@ -77,7 +77,7 @@ func encodeLogRecord(logRecord *LogRecord, header []byte, buf *bytebufferpool.By
 	return buf.Bytes()
 }
 
-// decodeLogRecord decodes the log record from the given byte slice.
+// decodeLogRecord 从给定的字节切片中解码日志记录
 func decodeLogRecord(buf []byte) *LogRecord {
 	recordType := buf[0]
 
