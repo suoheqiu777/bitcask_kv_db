@@ -9,9 +9,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/rosedblabs/rosedb/v2/utils"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"github.com/suoheqiu777/bitcask_kv_db/v2/utils"
 )
 
 func TestDB_Put_Normal(t *testing.T) {
@@ -834,43 +834,49 @@ func TestDB_Persist(t *testing.T) {
 
 func TestDB_Invalid_Cron_Expression(t *testing.T) {
 	options := DefaultOptions
+	options.DirPath = tempDBDir()
 	options.AutoMergeCronExpr = "*/1 * * * * * *"
 	_, err := Open(options)
 	assert.Error(t, err)
 }
 
 func TestDB_Valid_Cron_Expression(t *testing.T) {
-	options := DefaultOptions
+	newOptions := func(expr string) Options {
+		options := DefaultOptions
+		options.DirPath = tempDBDir()
+		options.AutoMergeCronExpr = expr
+		return options
+	}
 	{
-		options.AutoMergeCronExpr = "* */1 * * * *"
+		options := newOptions("* */1 * * * *")
 		db, err := Open(options)
 		assert.NoError(t, err)
 		destroyDB(db)
 	}
 
 	{
-		options.AutoMergeCronExpr = "*/1 * * * *"
+		options := newOptions("*/1 * * * *")
 		db, err := Open(options)
 		assert.NoError(t, err)
 		destroyDB(db)
 	}
 
 	{
-		options.AutoMergeCronExpr = "5 0 * 8 *"
+		options := newOptions("5 0 * 8 *")
 		db, err := Open(options)
 		assert.NoError(t, err)
 		destroyDB(db)
 	}
 
 	{
-		options.AutoMergeCronExpr = "*/2 14 1 * *"
+		options := newOptions("*/2 14 1 * *")
 		db, err := Open(options)
 		assert.NoError(t, err)
 		destroyDB(db)
 	}
 
 	{
-		options.AutoMergeCronExpr = "@hourly"
+		options := newOptions("@hourly")
 		db, err := Open(options)
 		assert.NoError(t, err)
 		destroyDB(db)
@@ -879,6 +885,7 @@ func TestDB_Valid_Cron_Expression(t *testing.T) {
 
 func TestDB_Auto_Merge(t *testing.T) {
 	options := DefaultOptions
+	options.DirPath = tempDBDir()
 	db, err := Open(options)
 	assert.NoError(t, err)
 	defer destroyDB(db)

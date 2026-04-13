@@ -1,3 +1,10 @@
 .idea/
 .vscode/
 .DS_Store
+*.exe
+*.test
+cover
+cpu
+*.prof
+*.out
+*.go.[0-9]*

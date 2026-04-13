@@ -4,11 +4,14 @@ import (
 	"os"
 	"testing"
 
-	"github.com/rosedblabs/rosedb/v2/utils"
 	"github.com/stretchr/testify/assert"
+	"github.com/suoheqiu777/bitcask_kv_db/v2/utils"
 )
 
 func destroyDB(db *DB) {
+	if db == nil {
+		return
+	}
 	_ = db.Close()
 	_ = os.RemoveAll(db.options.DirPath)
 	_ = os.RemoveAll(mergeDirPath(db.options.DirPath))

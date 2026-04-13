@@ -1,4 +1,4 @@
-module github.com/rosedblabs/rosedb/v2
+module github.com/suoheqiu777/bitcask_kv_db/v2
 
 go 1.21
 

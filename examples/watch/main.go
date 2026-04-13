@@ -5,8 +5,8 @@ import (
 	"runtime"
 	"time"
 
-	"github.com/rosedblabs/rosedb/v2"
-	"github.com/rosedblabs/rosedb/v2/utils"
+	"github.com/suoheqiu777/bitcask_kv_db/v2"
+	"github.com/suoheqiu777/bitcask_kv_db/v2/utils"
 )
 
 // this file shows how to use the Watch feature of rosedb.

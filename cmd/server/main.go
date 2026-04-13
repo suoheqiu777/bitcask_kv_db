@@ -7,7 +7,7 @@ import (
 	"os/signal"
 	"syscall"
 
-	rosedb "github.com/rosedblabs/rosedb/v2"
+	rosedb "github.com/suoheqiu777/bitcask_kv_db/v2"
 )
 
 func main() {
