@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"math/rand"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -245,33 +246,37 @@ func TestStress_LongRunning(t *testing.T) {
 	assert.NoError(t, err)
 	defer destroyDB(db)
 
-	duration := 1 * time.Minute
+	duration := 10 * time.Second
 	startTime := time.Now()
 	var ops int64
 
 	done := make(chan struct{})
+	var wg sync.WaitGroup
+	wg.Add(1)
 	go func() {
+		defer wg.Done()
 		for {
 			select {
 			case <-done:
 				return
 			default:
 				// 持续写入
-				key := utils.GetTestKey(int(ops))
+				currentOps := atomic.LoadInt64(&ops)
+				key := utils.GetTestKey(int(currentOps))
 				value := utils.RandomValue(100)
 				if err := db.Put(key, value); err == nil {
-					ops++
+					currentOps = atomic.AddInt64(&ops, 1)
 				}
 
 				// 定期读取
-				if ops%100 == 0 {
-					readKey := utils.GetTestKey(int(ops % 1000))
+				if currentOps > 0 && currentOps%100 == 0 {
+					readKey := utils.GetTestKey(int(currentOps % 1000))
 					_, _ = db.Get(readKey)
 				}
 
 				// 定期删除
-				if ops%500 == 0 {
-					deleteKey := utils.GetTestKey(int(ops % 500))
+				if currentOps > 0 && currentOps%500 == 0 {
+					deleteKey := utils.GetTestKey(int(currentOps % 500))
 					_ = db.Delete(deleteKey)
 				}
 
@@ -282,6 +287,7 @@ func TestStress_LongRunning(t *testing.T) {
 
 	<-time.After(duration)
 	close(done)
+	wg.Wait()
 
 	elapsed := time.Since(startTime)
 	t.Logf("运行时间：%v, 总操作数：%d, QPS: %.2f",

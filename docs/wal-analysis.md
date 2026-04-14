@@ -74,33 +74,10 @@ else:
 - **自动恢复**：损坏记录可被安全跳过，保证系统一致性
 - **原子性保证**：要么整个记录写入成功，要么完全失败
 
-## 与 RoseDB 的集成架构
 
 ### 核心连接机制
 **一句话总结**：RoseDB 的内存索引通过 `wal.ChunkPosition` 精确定位 WAL 中的数据块位置，实现快速的键值查询。
 
-### 具体实现流程
-// RoseDB 索引结构wal
-type IndexEntry struct {
-Key []byte
-Pos *wal.ChunkPosition // 指向WAL中的具体位置
-}
-// 数据读取流程
-func (db *DB) Get(key []byte) ([]byte, error) {
-// 1. 内存索引查询
-pos := db.index.Get(key)
-if pos == nil {
-return nil, ErrKeyNotFound
-}
-// 2. 一次磁盘寻址读取
-data, err := db.wal.Read(pos)
-if err != nil {
-    return nil, err
-}
-
-// 3. 解码并返回数据
-record := decodeLogRecord(data)
-return record.Value, nil
 
 ### 位置信息结构
 type ChunkPosition struct {
@@ -127,4 +104,4 @@ ChunkSize uint32 // 数据块大小
 - **线程安全**：所有公共方法都保证并发安全
 - **原子操作**：关键数据结构的原子更新
 
-这个WAL实现是一个典型的高性能日志存储解决方案，设计简洁但功能完备，特别适合需要高吞吐量写入的存储系统，为RoseDB等数据库引擎提供了可靠的底层持久化支持。
+这个WAL实现是一个典型的高性能日志存储解决方案，设计简洁但功能完备，特别适合需要高吞吐量写入的存储系统，为相关数据库引擎提供了可靠的底层持久化支持。
